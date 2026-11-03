@@ -2,31 +2,25 @@
 #define CMFA_EV_BATTERY_H
 
 #include "../datalayer/datalayer.h"
-#include "../datalayer/datalayer_extended.h"
-#include "CMFA-EV-HTML.h"
-#include "CanBattery.h"
+#include "UdsCanBattery.h"
 
-class CmfaEvBattery : public CanBattery {
+class CmfaEvBattery : public UdsCanBattery {
  public:
   // Use this constructor for the second battery.
-  CmfaEvBattery(DATALAYER_BATTERY_TYPE* datalayer_ptr, DATALAYER_INFO_CMFAEV* extended, CAN_Interface targetCan)
-      : CanBattery(targetCan) {
+  CmfaEvBattery(DATALAYER_BATTERY_TYPE* datalayer_ptr, CAN_Interface targetCan) : UdsCanBattery(targetCan) {
     datalayer_battery = datalayer_ptr;
     allows_contactor_closing = nullptr;
-    datalayer_cmfa = extended;
+    dtc = &datalayer_battery->dtc;
 
     average_voltage_of_cells = 0;
   }
 
   // Use the default constructor to create the first or single battery.
-  CmfaEvBattery() {
+  CmfaEvBattery() : UdsCanBattery() {
     datalayer_battery = &datalayer.battery;
     allows_contactor_closing = &datalayer.system.status.battery_allows_contactor_closing;
-    datalayer_cmfa = &datalayer_extended.CMFAEV;
+    dtc = &datalayer_battery->dtc;
   }
-
-  bool supports_reset_DTC() { return true; }
-  void reset_DTC() { UserRequestDTCclear = true; }
 
   virtual void setup(void);
   virtual void handle_incoming_can_frame(CAN_frame rx_frame);
@@ -34,18 +28,18 @@ class CmfaEvBattery : public CanBattery {
   virtual void transmit_can(unsigned long currentMillis);
   static constexpr const char* Name = "CMFA platform, 27 kWh battery";
 
-  BatteryHtmlRenderer& get_status_renderer() { return renderer; }
+  String get_uds_info_html() override;
+  const char* get_dtc_json_filename() override { return "cmfa_dacia_spring_renault_kze_dtc.json"; }
+
+ protected:
+  // Called by the UDS superclass for each successful PID query response.
+  uint16_t handle_pid(uint16_t pid, uint32_t value, const uint8_t* data, uint16_t length) override;
 
  private:
-  CmfaEvHtmlRenderer renderer;
-
   DATALAYER_BATTERY_TYPE* datalayer_battery;
-  DATALAYER_INFO_CMFAEV* datalayer_cmfa;
 
   // If not null, this battery decides when the contactor can be closed and writes the value here.
   bool* allows_contactor_closing;
-
-  bool UserRequestDTCclear = false;
 
   uint16_t rescale_raw_SOC(uint32_t raw_SOC);
 
@@ -76,7 +70,10 @@ class CmfaEvBattery : public CanBattery {
   static const int PID_POLL_END_OF_CHARGE_FLAG = 0x9019;
   static const int PID_POLL_INTERLOCK_FLAG = 0x901A;
   static const int PID_POLL_BATTERY_IDENTIFICATION = 0x901B;
-
+  static const int PID_POLL_100MS_CURRENT = 0x925D;        //Same as on Zoe?
+  static const int PID_POLL_TEMPORISATION = 0x9281;        //Same as on Zoe?
+  static const int PID_POLL_PACK_TIME_LIFE = 0x91C1;       //Same as on Zoe?
+  static const int PID_POLL_ABSOLUTE_TIME_SAVED = 0x9261;  //Same as on Zoe?
   static const int PID_POLL_CELL_1 = 0x9021;
   static const int PID_POLL_CELL_2 = 0x9022;
   static const int PID_POLL_CELL_3 = 0x9023;
@@ -163,6 +160,15 @@ class CmfaEvBattery : public CanBattery {
   static const int PID_POLL_CUMULATIVE_ENERGY_WHEN_DISCHARGING = 0x9245;
   static const int PID_POLL_CUMULATIVE_ENERGY_IN_REGEN = 0x9247;
 
+  static const int PID_POLL_BALANCE_CAPACITY_TOTAL = 0x924F;  //Same as on Zoe?
+  static const int PID_POLL_BALANCE_TIME_TOTAL = 0x9250;
+  static const int PID_POLL_BALANCE_CAPACITY_SLEEP = 0x9251;
+  static const int PID_POLL_BALANCE_TIME_SLEEP = 0x9252;
+  static const int PID_POLL_BALANCE_CAPACITY_WAKE = 0x9262;
+  static const int PID_POLL_BALANCE_TIME_WAKE = 0x9263;
+  static const int PID_POLL_BMS_STATE = 0x9259;
+  static const int PID_POLL_BALANCE_SWITCHES = 0x912B;
+
   CAN_frame CMFA_1EA = {.FD = false, .ext_ID = false, .DLC = 1, .ID = 0x1EA, .data = {0x00}};
   CAN_frame CMFA_125 = {.FD = false,
                         .ext_ID = false,
@@ -181,21 +187,6 @@ class CmfaEvBattery : public CanBattery {
                         .ID = 0x3D3,
                         .data = {0x47, 0x30, 0x00, 0x02, 0x5D, 0x80, 0x5D, 0xE7}};
   CAN_frame CMFA_59B = {.FD = false, .ext_ID = false, .DLC = 3, .ID = 0x59B, .data = {0x00, 0x02, 0x00}};
-  CAN_frame CMFA_ACK = {.FD = false,
-                        .ext_ID = false,
-                        .DLC = 8,
-                        .ID = 0x79B,
-                        .data = {0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}};
-  CAN_frame CMFA_POLLING_FRAME = {.FD = false,
-                                  .ext_ID = false,
-                                  .DLC = 8,
-                                  .ID = 0x79B,
-                                  .data = {0x03, 0x22, 0x90, 0x01, 0x00, 0x00, 0x00, 0x00}};
-  CAN_frame CMFA_CLEAR_DTC = {.FD = false,
-                              .ext_ID = false,
-                              .DLC = 8,
-                              .ID = 0x79B,
-                              .data = {0x04, 0x14, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00}};
   bool end_of_charge = false;
   bool interlock_flag = false;
   uint16_t soc_z = 0;
@@ -214,19 +205,35 @@ class CmfaEvBattery : public CanBattery {
   uint16_t lead_acid_voltage = 12000;
   uint8_t highest_cell_voltage_number = 0;
   uint8_t lowest_cell_voltage_number = 0;
-  uint64_t cumulative_energy_when_discharging = 0;
-  uint64_t cumulative_energy_when_charging = 0;
-  uint64_t cumulative_energy_in_regen = 0;
+  uint32_t cumulative_energy_when_discharging = 0;
+  uint32_t cumulative_energy_when_charging = 0;
+  uint32_t cumulative_energy_in_regen = 0;
+  uint32_t pack_time_life = 0;       // Minutes
+  uint32_t absolute_time_saved = 0;  // Minutes
+  // Initial values, UINT32_MAX until the DID has been read at least once
+  uint32_t initial_pack_time_life = UINT32_MAX;
+  uint32_t initial_absolute_time_saved = UINT32_MAX;
   uint16_t soh_average = 10000;
-  uint32_t poll_pid = PID_POLL_SOH_AVERAGE;
-  uint16_t pid_reply = 0;
+  int32_t balance_capacity_total = 0;  // 1/1024 Ah
+  int32_t balance_time_total = 0;      // 1/1024 h
+  int32_t balance_capacity_sleep = 0;  // 1/1024 Ah
+  int32_t balance_time_sleep = 0;      // 1/1024 h
+  int32_t balance_capacity_wake = 0;   // 1/1024 Ah
+  int32_t balance_time_wake = 0;       // 1/1024 h
+  int32_t initial_balance_capacity_total = INT32_MIN;
+  int32_t initial_balance_time_total = INT32_MIN;
+  int32_t initial_balance_capacity_sleep = INT32_MIN;
+  int32_t initial_balance_time_sleep = INT32_MIN;
+  int32_t initial_balance_capacity_wake = INT32_MIN;
+  int32_t initial_balance_time_wake = INT32_MIN;
+  uint8_t bms_state = 0;
+  uint8_t temporisation = 0xFF;  // 0xFF until the DID has been read at least once
 
   uint8_t counter_10ms = 0;
   uint8_t content_125[16] = {0x07, 0x0C, 0x01, 0x06, 0x0B, 0x00, 0x05, 0x0A,
                              0x0F, 0x04, 0x09, 0x0E, 0x03, 0x08, 0x0D, 0x02};
   uint8_t content_135[16] = {0x85, 0xD5, 0x25, 0x75, 0xC5, 0x15, 0x65, 0xB5,
                              0x05, 0x55, 0xA5, 0xF5, 0x45, 0x95, 0xE5, 0x35};
-  unsigned long previousMillis200ms = 0;
   unsigned long previousMillis100ms = 0;
   unsigned long previousMillis10ms = 0;
 
@@ -238,7 +245,9 @@ class CmfaEvBattery : public CanBattery {
   uint32_t SOC_raw = 20000;
   uint16_t SOH = 99;
   int16_t current_raw = 2000;
-  uint16_t pack_voltage = 500;
+  uint32_t instant_current_raw = 48000;
+  uint32_t averaged_current_raw = 32640;
+  uint16_t pack_voltage = 0;
   int16_t highest_cell_temperature = 0;
   int16_t lowest_cell_temperature = 0;
   uint32_t discharge_power_w = 0;

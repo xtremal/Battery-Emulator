@@ -4,9 +4,22 @@
 #include "../system_settings.h"
 #include "CanBattery.h"
 
+class RjxzsBms;
+
+class RjxzsHtmlRenderer : public BatteryHtmlRenderer {
+ public:
+  RjxzsHtmlRenderer(RjxzsBms& b) : batt(b) {}
+  bool renders_own_battery_data() { return true; }
+  String get_status_html();
+
+ private:
+  RjxzsBms& batt;
+};
+
 class RjxzsBms : public CanBattery {
  public:
-  RjxzsBms() : CanBattery(CAN_Speed::CAN_SPEED_250KBPS) {}
+  bool mandatory_charge_taper() { return true; }
+  RjxzsBms() : CanBattery(CAN_Speed::CAN_SPEED_250KBPS), renderer(*this) {}
 
   virtual void setup(void);
   virtual void handle_incoming_can_frame(CAN_frame rx_frame);
@@ -20,9 +33,11 @@ class RjxzsBms : public CanBattery {
   void rjxzs_channel_on();
   void rjxzs_channel_off();
   void rjxzs_clear_historical_logs();
+  BatteryHtmlRenderer& get_status_renderer() { return renderer; }
   static constexpr const char* Name = "RJXZS BMS, DIY battery";
 
  private:
+  RjxzsHtmlRenderer renderer;
   static const int MAX_CHARGE_POWER_WHEN_TOPBALANCING_W = 500;
 
   unsigned long previousMillis10s = 0;  // will store last time a 10s CAN Message was sent

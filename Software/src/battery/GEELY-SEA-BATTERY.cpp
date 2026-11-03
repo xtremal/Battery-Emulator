@@ -48,30 +48,21 @@ void GeelySeaBattery::
     datalayer.battery.status.soh_pptt = datalayer_extended.GeelySEA.soh_bms;
   }
 
-  if (datalayer_extended.GeelySEA.CellTempHighest > 0) {
+  if ((datalayer_extended.GeelySEA.CellTempHighest > 0) && (datalayer_extended.GeelySEA.CellTempLowest > 0)) {
+    //Only write to datalayer when both values have been read once, otherwise large delta safeties will trigger
     datalayer.battery.status.temperature_max_dC = ((datalayer_extended.GeelySEA.CellTempHighest / 100.0) - 50.0) * 10;
-  }
-
-  if (datalayer_extended.GeelySEA.CellTempLowest > 0) {
     datalayer.battery.status.temperature_min_dC = ((datalayer_extended.GeelySEA.CellTempLowest / 100.0) - 50.0) * 10;
   }
 
   datalayer.battery.status.remaining_capacity_Wh = static_cast<uint32_t>(
       (static_cast<double>(datalayer.battery.status.real_soc) / 10000) * datalayer.battery.info.total_capacity_Wh);
 
-  //The allowed charge power is not available. We estimate this value for now
-  if (datalayer.battery.status.real_soc > 9900) {
-    datalayer.battery.status.max_charge_power_W = 0;
-  } else if (datalayer.battery.status.real_soc >
-             user_set_rampdown_SOC) {  // When real SOC is between 90-99%, ramp the value between Max<->0
-    datalayer.battery.status.max_charge_power_W =
-        datalayer.battery.status.override_charge_power_W *
-        (1 - (datalayer.battery.status.real_soc - user_set_rampdown_SOC) / (10000.0 - user_set_rampdown_SOC));
-  } else {  // No limits, max charging power allowed
-    datalayer.battery.status.max_charge_power_W = datalayer.battery.status.override_charge_power_W;
-  }
+  //The allowed charge power is not available. We use user set value for now
+  // Gets ramped down by inverter function on the webserver
+  datalayer.battery.status.max_charge_power_W = datalayer.battery.status.override_charge_power_W;
 
   //The allowed discharge power is not available. We use user set value for now
+  // Gets ramped down by inverter function on the webserver
   datalayer.battery.status.max_discharge_power_W = datalayer.battery.status.override_discharge_power_W;
 
   if (datalayer.battery.info.chemistry == LFP) {  //If configured LFP in use (or we autodetected it), switch to it
@@ -94,9 +85,9 @@ void GeelySeaBattery::
   /* Check safeties */
   if (datalayer_extended.GeelySEA.BECMsupplyVoltage > 0) {
     if (datalayer_extended.GeelySEA.BECMsupplyVoltage < 11800) {  // 11.8 V
-      set_event(EVENT_12V_LOW, (datalayer_extended.GeelySEA.BECMsupplyVoltage / 10));
+      set_event(EVENT_12V_LOW, (datalayer_extended.GeelySEA.BECMsupplyVoltage / 10), battery_index);
     } else {
-      clear_event(EVENT_12V_LOW);
+      clear_event(EVENT_12V_LOW, battery_index);
     }
   }
 }
@@ -124,7 +115,7 @@ void GeelySeaBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
         datalayer.battery.status.cell_max_voltage_mV = ((rx_frame.data.u8[3] << 8) | rx_frame.data.u8[4]) >> 3;
       } else if (rx_frame.data.u8[0] == 0x02) {
         datalayer.battery.status.cell_min_voltage_mV = ((rx_frame.data.u8[3] << 8) | rx_frame.data.u8[4]) >> 3;
-      } else if (rx_frame.data.u8[0] > 0x02) {
+      } else if (rx_frame.data.u8[0] > 0x02 && rx_frame.data.u8[2] >= 1 && rx_frame.data.u8[2] <= MAX_AMOUNT_CELLS) {
         datalayer.battery.status.cell_voltages_mV[rx_frame.data.u8[2] - 1] =
             ((rx_frame.data.u8[3] << 8) | rx_frame.data.u8[4]) >> 3;
         if (rx_frame.data.u8[2] > datalayer.battery.info.number_of_cells)  // Detect number of cells
@@ -364,4 +355,5 @@ void GeelySeaBattery::setup(void) {  // Performs one time setup at startup
   datalayer.battery.info.max_cell_voltage_mV = MAX_CELL_VOLTAGE_MV;
   datalayer.battery.info.min_cell_voltage_mV = MIN_CELL_VOLTAGE_MV;
   datalayer.battery.info.max_cell_voltage_deviation_mV = MAX_CELL_DEVIATION_MV;
+  datalayer_extended.GeelySEA.Interlock = 255;  //Set all interlock bits to 1 (open) at startup
 }

@@ -1,9 +1,10 @@
+#ifndef SMALL_FLASH_DEVICE  // CHAdeMO is left out of the small flash devices
 #include "CHADEMO-BATTERY.h"
 #include "../datalayer/datalayer.h"
 #include "../devboard/utils/events.h"
+#include "../shunt/Shunt.h"
 #include "CHADEMO-CT.h"
 #include "CHADEMO-SHUNTS.h"
-#include "Shunt.h"
 
 float (*get_measured_current_ptr)();
 float (*get_measured_voltage_ptr)();
@@ -961,3 +962,4 @@ void ChademoBattery::setup(void) {  // Performs one time setup at startup
 
   setupMillis = millis();
 }
+#endif  // SMALL_FLASH_DEVICE
