@@ -1207,6 +1207,30 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
     return String(settings.getUInt("DALYPWR0C", 800));
   }
 
+  if (var == "COLDCHGEN") {
+    return settings.getBool("COLDCHGEN") ? "checked" : "";
+  }
+
+  if (var == "COLDT1") {
+    return String(settings.getUInt("COLDT1", 10));
+  }
+
+  if (var == "COLDP1") {
+    return String(settings.getUInt("COLDP1", 6800));
+  }
+
+  if (var == "COLDT2") {
+    return String(settings.getUInt("COLDT2", 5));
+  }
+
+  if (var == "COLDP2") {
+    return String(settings.getUInt("COLDP2", 3400));
+  }
+
+  if (var == "COLDTSTOP") {
+    return String(settings.getUInt("COLDTSTOP", 0));
+  }
+
   if (var == "FOXESSTYPE") {
     return String(settings.getUInt("FOXESSTYPE", 0));
   }
@@ -1726,6 +1750,11 @@ String qnhck_zero_text(uint16_t zero_mV) {
       display: contents;
     }
 
+    form .if-rjxzs { display: none; }
+    form[data-battery="24"] .if-rjxzs {
+      display: contents;
+    }
+
     form .if-chgestimated { display: none; } /* Integrations where you sometimes want to fallback to user set charge/discharge power options, since they are for unknown reason not available on some packs */
     form[data-battery="8"] .if-chgestimated,
     form[data-battery="26"] .if-chgestimated,
@@ -2127,6 +2156,26 @@ String qnhck_zero_text(uint16_t zero_mV) {
         <label>Manual discharge power, watt: </label>
         <input type='number' name='DCHGPOWER' value="%DCHGPOWER%" 
         min="0" max="65000" step="1" />
+        </div>
+
+        <div class="if-rjxzs">
+        <label>Limit charging power when cold: </label>
+        <input type='checkbox' name='COLDCHGEN' value='on' %COLDCHGEN% />
+
+        <label>Below this cell temperature (°C): </label>
+        <input type='number' name='COLDT1' value="%COLDT1%" min="0" max="60" step="1" />
+
+        <label>... limit charging to (W): </label>
+        <input type='number' name='COLDP1' value="%COLDP1%" min="0" max="65000" step="1" />
+
+        <label>Below this lower cell temperature (°C): </label>
+        <input type='number' name='COLDT2' value="%COLDT2%" min="0" max="60" step="1" />
+
+        <label>... limit charging to (W): </label>
+        <input type='number' name='COLDP2' value="%COLDP2%" min="0" max="65000" step="1" />
+
+        <label>Stop charging below (°C): </label>
+        <input type='number' name='COLDTSTOP' value="%COLDTSTOP%" min="0" max="60" step="1" />
         </div>
 
         <div class="if-socestimated">

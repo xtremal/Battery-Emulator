@@ -678,6 +678,13 @@ int user_selected_daly_power_per_dV = 50;
 int user_selected_daly_power_per_dV_start = 20;
 int user_selected_daly_power_per_degree_C = 60;
 int user_selected_daly_power_at_0_degree_C = 800;
+/* User-selected RJXZS cold charge limits, ishiev (2026-12-09) */
+bool user_selected_rjxzs_cold_limit = false;
+int user_selected_rjxzs_cold_t1_C = 10;
+int user_selected_rjxzs_cold_p1_W = 6800;
+int user_selected_rjxzs_cold_t2_C = 5;
+int user_selected_rjxzs_cold_p2_W = 3400;
+int user_selected_rjxzs_cold_stop_C = 0;
 /* User-selected EGMP+others settings */
 bool user_selected_use_estimated_SOC = false;
 bool user_selected_use_estimated_charge_limits = false;

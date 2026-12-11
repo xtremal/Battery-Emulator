@@ -65,6 +65,22 @@ void RjxzsBms::update_values() {
 
   datalayer.battery.status.temperature_max_dC = max_temp;
 
+  // Cold charge limit from settings, ishiev (2026-12-09)
+  if (user_selected_rjxzs_cold_limit && max_temp != 0) {
+    const int32_t min_temp_dC = static_cast<int16_t>(min_temp);
+    uint32_t cold_limit_W = datalayer.battery.status.max_charge_power_W;
+    if (min_temp_dC < user_selected_rjxzs_cold_stop_C * 10) {
+      cold_limit_W = 0;
+    } else if (min_temp_dC < user_selected_rjxzs_cold_t2_C * 10) {
+      cold_limit_W = user_selected_rjxzs_cold_p2_W;
+    } else if (min_temp_dC < user_selected_rjxzs_cold_t1_C * 10) {
+      cold_limit_W = user_selected_rjxzs_cold_p1_W;
+    }
+    if (cold_limit_W < datalayer.battery.status.max_charge_power_W) {
+      datalayer.battery.status.max_charge_power_W = cold_limit_W;
+    }
+  }
+
   //Map all cell voltages to the global array
   memcpy(datalayer.battery.status.cell_voltages_mV, cellvoltages, MAX_AMOUNT_CELLS * sizeof(uint16_t));
 

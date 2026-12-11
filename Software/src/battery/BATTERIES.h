@@ -65,5 +65,11 @@ extern int user_selected_daly_power_per_dV;
 extern int user_selected_daly_power_per_dV_start;
 extern int user_selected_daly_power_per_degree_C;
 extern int user_selected_daly_power_at_0_degree_C;
+extern bool user_selected_rjxzs_cold_limit;
+extern int user_selected_rjxzs_cold_t1_C;
+extern int user_selected_rjxzs_cold_p1_W;
+extern int user_selected_rjxzs_cold_t2_C;
+extern int user_selected_rjxzs_cold_p2_W;
+extern int user_selected_rjxzs_cold_stop_C;
 
 #endif
