@@ -1263,11 +1263,14 @@ void init_webserver() {
   def_route_with_auth("/updateRjxzs", server, HTTP_GET, [](AsyncWebServerRequest* request) {
     const AsyncWebParameter* soc = request->getParam("SOC");
     const AsyncWebParameter* capacity = request->getParam("Capacity");
+    const AsyncWebParameter* auto_reset = request->getParam("AutoReset");
     bool sent = false;
     if (battery && soc) {
       sent = battery->rjxzs_set_soc(soc->value().toInt());
     } else if (battery && capacity) {
       sent = battery->rjxzs_set_capacity(capacity->value().toInt());
+    } else if (battery && auto_reset) {
+      sent = battery->rjxzs_set_auto_reset(auto_reset->value().toInt() == 1);
     }
     request->send(sent ? 200 : 400, "text/plain", sent ? "Updated successfully" : "Refused, value not sent to BMS");
   });

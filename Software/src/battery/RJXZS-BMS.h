@@ -35,6 +35,7 @@ class RjxzsBms : public CanBattery {
   void rjxzs_clear_historical_logs();
   bool rjxzs_set_soc(int soc_pct);
   bool rjxzs_set_capacity(int capacity_raw);
+  bool rjxzs_set_auto_reset(bool enable);
   const char* rjxzs_cell_limit_state();
   uint16_t rjxzs_used_capacity() { return battery_usage_capacity; }
   uint16_t rjxzs_pack_capacity() { return battery_pack_capacity; }

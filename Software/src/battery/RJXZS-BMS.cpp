@@ -434,6 +434,13 @@ bool RjxzsBms::rjxzs_set_capacity(int capacity_raw) {
   return true;
 }
 
+// Used capacity auto reset (cmd 0x15): 1 on, 2 off, ishiev (2026-12-18)
+bool RjxzsBms::rjxzs_set_auto_reset(bool enable) {
+  send_rjxzs_command(0x15, enable ? 0x0001 : 0x0002);
+  logging.printf("RJXZS Auto reset %s sent\n", enable ? "ON" : "OFF");
+  return true;
+}
+
 static const char rjxzs_edit_script[] =
     "<script>function editRjxzs(n,t,min,max){var v=prompt(t+' ('+min+'-'+max+')');if(v!==null&&v!==''){"
     "if(v>=min&&v<=max){var x=new XMLHttpRequest();x.onload=function(){if(x.status==200){location.reload();}"
@@ -472,7 +479,8 @@ String RjxzsHtmlRenderer::get_status_html() {
   content += String(batt.rjxzs_auto_reset());
   content += "</h4><h4><button onclick=\"editRjxzs('SOC','New BMS SOC in percent',0,100)\">Set RJXZS SOC</button> ";
   content += "<button onclick=\"editRjxzs('Capacity','New BMS pack capacity in 0.1 Ah',10,60000)\">Set RJXZS "
-             "capacity</button></h4>";
+             "capacity</button> <button onclick=\"editRjxzs('AutoReset','BMS auto reset of used capacity: 1 = on, 2 = "
+             "off',1,2)\">Set RJXZS auto reset</button></h4>";
   content += rjxzs_edit_script;
   content += "<h4>Cell voltage charge limit: ";
   content += batt.rjxzs_cell_limit_state();
