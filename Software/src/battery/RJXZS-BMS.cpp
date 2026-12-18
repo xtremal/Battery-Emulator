@@ -81,6 +81,41 @@ void RjxzsBms::update_values() {
     }
   }
 
+  // Charge limit by highest cell voltage, ishiev (2026-12-18)
+  if (user_selected_rjxzs_cell_limit) {
+    uint16_t highest_mV = 0;
+    for (int i = 0; i < populated_cellvoltages && i < MAX_AMOUNT_CELLS; i++) {
+      if (cellvoltages[i] > highest_mV) {
+        highest_mV = cellvoltages[i];
+      }
+    }
+    if (highest_mV >= user_selected_rjxzs_cell_stop_mV) {
+      if (cell_limit_state != 2 && user_selected_rjxzs_cell_auto_soc) {
+        write_soc(100);
+      }
+      cell_limit_state = 2;
+    } else if (highest_mV >= user_selected_rjxzs_cell_v1_mV) {
+      if (cell_limit_state == 0) {
+        cell_limit_state = 1;
+      }
+    } else if (highest_mV > 0 && highest_mV < user_selected_rjxzs_cell_v1_mV - 50) {
+      cell_limit_state = 0;  // 50 mV hysteresis
+    } else if (cell_limit_state == 2) {
+      cell_limit_state = 1;
+    }
+    uint32_t cell_limit_W = datalayer.battery.status.max_charge_power_W;
+    if (cell_limit_state == 2) {
+      cell_limit_W = 0;
+    } else if (cell_limit_state == 1) {
+      cell_limit_W = user_selected_rjxzs_cell_p1_W;
+    }
+    if (cell_limit_W < datalayer.battery.status.max_charge_power_W) {
+      datalayer.battery.status.max_charge_power_W = cell_limit_W;
+    }
+  } else {
+    cell_limit_state = 0;
+  }
+
   //Map all cell voltages to the global array
   memcpy(datalayer.battery.status.cell_voltages_mV, cellvoltages, MAX_AMOUNT_CELLS * sizeof(uint16_t));
 
@@ -367,21 +402,46 @@ void RjxzsBms::rjxzs_clear_historical_logs() {
   logging.println("RJXZS Clear historical logs command sent");
 }
 
-// Writes used capacity (cmd 0x14, Ah) so the BMS shows the SOC from settings, ishiev (2026-12-18)
-void RjxzsBms::rjxzs_set_soc() {
-  if (battery_pack_capacity == 0 || user_selected_rjxzs_manual_soc_pct > 100) {
+// Writes used capacity (cmd 0x14) so the BMS shows the given SOC, ishiev (2026-12-18)
+bool RjxzsBms::write_soc(int soc_pct) {
+  if (battery_pack_capacity == 0 || soc_pct < 0 || soc_pct > 100) {
     logging.println("RJXZS Set SOC refused: pack capacity not read yet");
-    return;
+    return false;
   }
   // Refuse if used/pack capacity do not explain the reported SOC (unknown units)
   const int expected_pct = 100 - (battery_usage_capacity * 100) / battery_pack_capacity;
   if (abs(expected_pct - static_cast<int>(battery_capacity_percentage)) > 3) {
     logging.println("RJXZS Set SOC refused: capacity values inconsistent with SOC");
-    return;
+    return false;
   }
-  const uint16_t used_capacity = (battery_pack_capacity * (100 - user_selected_rjxzs_manual_soc_pct)) / 100;
+  const uint16_t used_capacity = (battery_pack_capacity * (100 - soc_pct)) / 100;
   send_rjxzs_command(0x14, used_capacity);
-  logging.printf("RJXZS Set SOC %d%%: used capacity %d sent\n", user_selected_rjxzs_manual_soc_pct, used_capacity);
+  logging.printf("RJXZS Set SOC %d pct: used capacity %d sent\n", soc_pct, used_capacity);
+  return true;
+}
+
+void RjxzsBms::rjxzs_set_soc() {
+  write_soc(user_selected_rjxzs_manual_soc_pct);
+}
+
+// Writes pack capacity (cmd 0x03) in the units the BMS reports it, ishiev (2026-12-18)
+void RjxzsBms::rjxzs_set_capacity() {
+  send_rjxzs_command(0x03, user_selected_rjxzs_capacity_raw);
+  logging.printf("RJXZS Set capacity: %d sent\n", user_selected_rjxzs_capacity_raw);
+}
+
+const char* RjxzsBms::rjxzs_cell_limit_state() {
+  if (!user_selected_rjxzs_cell_limit) {
+    return "disabled";
+  }
+  switch (cell_limit_state) {
+    case 1:
+      return "reduced";
+    case 2:
+      return "stopped";
+    default:
+      return "normal";
+  }
 }
 
 String RjxzsHtmlRenderer::get_status_html() {
@@ -402,7 +462,19 @@ String RjxzsHtmlRenderer::get_status_html() {
   content += String(batt.rjxzs_auto_reset());
   content += " | Set SOC target: ";
   content += String(user_selected_rjxzs_manual_soc_pct);
-  content += "%</h4>";
+  content += "% | Set capacity target: ";
+  content += String(user_selected_rjxzs_capacity_raw);
+  content += "</h4><h4>Cell voltage charge limit: ";
+  content += batt.rjxzs_cell_limit_state();
+  content += " | above ";
+  content += String(user_selected_rjxzs_cell_v1_mV);
+  content += " mV: ";
+  content += String(user_selected_rjxzs_cell_p1_W);
+  content += " W | stop above ";
+  content += String(user_selected_rjxzs_cell_stop_mV);
+  content += " mV | auto 100% SOC: ";
+  content += user_selected_rjxzs_cell_auto_soc ? "on" : "off";
+  content += "</h4>";
   return content;
 }
 

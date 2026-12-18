@@ -169,6 +169,12 @@ void init_stored_settings() {
   user_selected_rjxzs_cold_p2_W = settings.getUInt("COLDP2", 3400);
   user_selected_rjxzs_cold_stop_C = settings.getUInt("COLDTSTOP", 0);
   user_selected_rjxzs_manual_soc_pct = settings.getUInt("RJXZSSOC", 100);
+  user_selected_rjxzs_capacity_raw = settings.getUInt("RJXZSCAP", 850);
+  user_selected_rjxzs_cell_limit = settings.getBool("CELLLIMEN", false);
+  user_selected_rjxzs_cell_v1_mV = settings.getUInt("CELLV1", 3500);
+  user_selected_rjxzs_cell_p1_W = settings.getUInt("CELLP1", 500);
+  user_selected_rjxzs_cell_stop_mV = settings.getUInt("CELLVSTOP", 3600);
+  user_selected_rjxzs_cell_auto_soc = settings.getBool("CELLSOCEN", false);
   user_selected_use_estimated_SOC = settings.getBool("SOCESTIMATED", false);
   user_selected_use_estimated_charge_limits = settings.getBool("CHGESTIMATED", false);
   user_selected_tesla_digital_HVIL = settings.getBool("DIGITALHVIL", false);

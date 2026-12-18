@@ -159,6 +159,7 @@ class Battery {
   virtual void rjxzs_channel_off() {}
   virtual void rjxzs_clear_historical_logs() {}
   virtual void rjxzs_set_soc() {}
+  virtual void rjxzs_set_capacity() {}
   virtual void initiate_balancing() {}
   virtual void end_balancing() {}
   virtual void handle_precharge() {}

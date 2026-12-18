@@ -34,6 +34,8 @@ class RjxzsBms : public CanBattery {
   void rjxzs_channel_off();
   void rjxzs_clear_historical_logs();
   void rjxzs_set_soc();
+  void rjxzs_set_capacity();
+  const char* rjxzs_cell_limit_state();
   uint16_t rjxzs_used_capacity() { return battery_usage_capacity; }
   uint16_t rjxzs_pack_capacity() { return battery_pack_capacity; }
   uint16_t rjxzs_auto_reset() { return use_capacity_to_automatically_reset; }
@@ -51,6 +53,8 @@ class RjxzsBms : public CanBattery {
 
   void send_rjxzs_command(uint8_t command, uint16_t value);
   void send_channel_control_command(uint16_t channel_state);
+  bool write_soc(int soc_pct);
+  uint8_t cell_limit_state = 0;  // 0 normal, 1 reduced, 2 stopped
 
   static const int FIVE_MINUTES = 60;
 

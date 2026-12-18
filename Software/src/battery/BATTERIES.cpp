@@ -686,6 +686,12 @@ int user_selected_rjxzs_cold_t2_C = 5;
 int user_selected_rjxzs_cold_p2_W = 3400;
 int user_selected_rjxzs_cold_stop_C = 0;
 int user_selected_rjxzs_manual_soc_pct = 100;
+int user_selected_rjxzs_capacity_raw = 850;
+bool user_selected_rjxzs_cell_limit = false;
+int user_selected_rjxzs_cell_v1_mV = 3500;
+int user_selected_rjxzs_cell_p1_W = 500;
+int user_selected_rjxzs_cell_stop_mV = 3600;
+bool user_selected_rjxzs_cell_auto_soc = false;
 /* User-selected EGMP+others settings */
 bool user_selected_use_estimated_SOC = false;
 bool user_selected_use_estimated_charge_limits = false;

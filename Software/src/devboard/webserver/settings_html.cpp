@@ -1233,6 +1233,24 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
   if (var == "RJXZSSOC") {
     return String(settings.getUInt("RJXZSSOC", 100));
   }
+  if (var == "RJXZSCAP") {
+    return String(settings.getUInt("RJXZSCAP", 850));
+  }
+  if (var == "CELLLIMEN") {
+    return settings.getBool("CELLLIMEN") ? "checked" : "";
+  }
+  if (var == "CELLV1") {
+    return String(settings.getUInt("CELLV1", 3500));
+  }
+  if (var == "CELLP1") {
+    return String(settings.getUInt("CELLP1", 500));
+  }
+  if (var == "CELLVSTOP") {
+    return String(settings.getUInt("CELLVSTOP", 3600));
+  }
+  if (var == "CELLSOCEN") {
+    return settings.getBool("CELLSOCEN") ? "checked" : "";
+  }
 
   if (var == "FOXESSTYPE") {
     return String(settings.getUInt("FOXESSTYPE", 0));
@@ -2182,6 +2200,24 @@ String qnhck_zero_text(uint16_t zero_mV) {
 
         <label>SOC written to BMS by "Set RJXZS SOC" (pct): </label>
         <input type='number' name='RJXZSSOC' value="%RJXZSSOC%" min="0" max="100" step="1" />
+
+        <label>Pack capacity written to BMS by "Set RJXZS capacity" (0.1 Ah): </label>
+        <input type='number' name='RJXZSCAP' value="%RJXZSCAP%" min="10" max="60000" step="1" />
+
+        <label>Limit charging by highest cell voltage: </label>
+        <input type='checkbox' name='CELLLIMEN' value='on' %CELLLIMEN% />
+
+        <label>Above this cell voltage (mV): </label>
+        <input type='number' name='CELLV1' value="%CELLV1%" min="3000" max="4300" step="1" />
+
+        <label>... limit charging to (W): </label>
+        <input type='number' name='CELLP1' value="%CELLP1%" min="0" max="65000" step="1" />
+
+        <label>Stop charging above cell voltage (mV): </label>
+        <input type='number' name='CELLVSTOP' value="%CELLVSTOP%" min="3000" max="4300" step="1" />
+
+        <label>Write 100 pct SOC to BMS when charging stops: </label>
+        <input type='checkbox' name='CELLSOCEN' value='on' %CELLSOCEN% />
         </div>
 
         <div class="if-socestimated">
