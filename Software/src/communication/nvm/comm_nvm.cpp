@@ -168,8 +168,6 @@ void init_stored_settings() {
   user_selected_rjxzs_cold_t2_C = settings.getUInt("COLDT2", 5);
   user_selected_rjxzs_cold_p2_W = settings.getUInt("COLDP2", 3400);
   user_selected_rjxzs_cold_stop_C = settings.getUInt("COLDTSTOP", 0);
-  user_selected_rjxzs_manual_soc_pct = settings.getUInt("RJXZSSOC", 100);
-  user_selected_rjxzs_capacity_raw = settings.getUInt("RJXZSCAP", 850);
   user_selected_rjxzs_cell_limit = settings.getBool("CELLLIMEN", false);
   user_selected_rjxzs_cell_v1_mV = settings.getUInt("CELLV1", 3500);
   user_selected_rjxzs_cell_p1_W = settings.getUInt("CELLP1", 500);

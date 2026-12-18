@@ -79,10 +79,6 @@ std::vector<BatteryCommand> battery_commands = {
     {"rjxzsClearHistoricalLogs", "Clear RJXZS historical logs", "clear RJXZS historical logs?",
      [](Battery* b) { return b && b->supports_rjxzs_channel_control(); },
      [](Battery* b) { b->rjxzs_clear_historical_logs(); }},
-    {"rjxzsSetSoc", "Set RJXZS SOC", "write the SOC from Settings into the BMS?",
-     [](Battery* b) { return b && b->supports_rjxzs_channel_control(); }, [](Battery* b) { b->rjxzs_set_soc(); }},
-    {"rjxzsSetCapacity", "Set RJXZS capacity", "write the pack capacity from Settings into the BMS?",
-     [](Battery* b) { return b && b->supports_rjxzs_channel_control(); }, [](Battery* b) { b->rjxzs_set_capacity(); }},
 };
 
 namespace {

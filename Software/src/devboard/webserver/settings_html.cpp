@@ -1230,12 +1230,6 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
   if (var == "COLDTSTOP") {
     return String(settings.getUInt("COLDTSTOP", 0));
   }
-  if (var == "RJXZSSOC") {
-    return String(settings.getUInt("RJXZSSOC", 100));
-  }
-  if (var == "RJXZSCAP") {
-    return String(settings.getUInt("RJXZSCAP", 850));
-  }
   if (var == "CELLLIMEN") {
     return settings.getBool("CELLLIMEN") ? "checked" : "";
   }
@@ -2197,12 +2191,6 @@ String qnhck_zero_text(uint16_t zero_mV) {
 
         <label>Stop charging below (°C): </label>
         <input type='number' name='COLDTSTOP' value="%COLDTSTOP%" min="0" max="60" step="1" />
-
-        <label>SOC written to BMS by "Set RJXZS SOC" (pct): </label>
-        <input type='number' name='RJXZSSOC' value="%RJXZSSOC%" min="0" max="100" step="1" />
-
-        <label>Pack capacity written to BMS by "Set RJXZS capacity" (0.1 Ah): </label>
-        <input type='number' name='RJXZSCAP' value="%RJXZSCAP%" min="10" max="60000" step="1" />
 
         <label>Limit charging by highest cell voltage: </label>
         <input type='checkbox' name='CELLLIMEN' value='on' %CELLLIMEN% />

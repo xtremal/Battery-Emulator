@@ -71,8 +71,6 @@ extern int user_selected_rjxzs_cold_p1_W;
 extern int user_selected_rjxzs_cold_t2_C;
 extern int user_selected_rjxzs_cold_p2_W;
 extern int user_selected_rjxzs_cold_stop_C;
-extern int user_selected_rjxzs_manual_soc_pct;
-extern int user_selected_rjxzs_capacity_raw;
 extern bool user_selected_rjxzs_cell_limit;
 extern int user_selected_rjxzs_cell_v1_mV;
 extern int user_selected_rjxzs_cell_p1_W;

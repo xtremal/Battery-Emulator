@@ -420,15 +420,25 @@ bool RjxzsBms::write_soc(int soc_pct) {
   return true;
 }
 
-void RjxzsBms::rjxzs_set_soc() {
-  write_soc(user_selected_rjxzs_manual_soc_pct);
+bool RjxzsBms::rjxzs_set_soc(int soc_pct) {
+  return write_soc(soc_pct);
 }
 
 // Writes pack capacity (cmd 0x03) in the units the BMS reports it, ishiev (2026-12-18)
-void RjxzsBms::rjxzs_set_capacity() {
-  send_rjxzs_command(0x03, user_selected_rjxzs_capacity_raw);
-  logging.printf("RJXZS Set capacity: %d sent\n", user_selected_rjxzs_capacity_raw);
+bool RjxzsBms::rjxzs_set_capacity(int capacity_raw) {
+  if (capacity_raw < 10 || capacity_raw > 60000) {
+    return false;
+  }
+  send_rjxzs_command(0x03, capacity_raw);
+  logging.printf("RJXZS Set capacity: %d sent\n", capacity_raw);
+  return true;
 }
+
+static const char rjxzs_edit_script[] =
+    "<script>function editRjxzs(n,t,min,max){var v=prompt(t+' ('+min+'-'+max+')');if(v!==null&&v!==''){"
+    "if(v>=min&&v<=max){var x=new XMLHttpRequest();x.onload=function(){if(x.status==200){location.reload();}"
+    "else{alert(x.responseText);}};x.open('GET','/updateRjxzs?'+n+'='+v,true);x.send();}"
+    "else{alert('Invalid value. Please enter a value between '+min+' and '+max);}}}</script>";
 
 const char* RjxzsBms::rjxzs_cell_limit_state() {
   if (!user_selected_rjxzs_cell_limit) {
@@ -460,11 +470,11 @@ String RjxzsHtmlRenderer::get_status_html() {
   content += String(batt.rjxzs_pack_capacity());
   content += " | Auto reset: ";
   content += String(batt.rjxzs_auto_reset());
-  content += " | Set SOC target: ";
-  content += String(user_selected_rjxzs_manual_soc_pct);
-  content += "% | Set capacity target: ";
-  content += String(user_selected_rjxzs_capacity_raw);
-  content += "</h4><h4>Cell voltage charge limit: ";
+  content += "</h4><h4><button onclick=\"editRjxzs('SOC','New BMS SOC in percent',0,100)\">Set RJXZS SOC</button> ";
+  content += "<button onclick=\"editRjxzs('Capacity','New BMS pack capacity in 0.1 Ah',10,60000)\">Set RJXZS "
+             "capacity</button></h4>";
+  content += rjxzs_edit_script;
+  content += "<h4>Cell voltage charge limit: ";
   content += batt.rjxzs_cell_limit_state();
   content += " | above ";
   content += String(user_selected_rjxzs_cell_v1_mV);

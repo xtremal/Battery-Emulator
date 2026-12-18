@@ -609,7 +609,7 @@ void init_webserver() {
       "GPIOOPT4",      "PYLONBAUD",     "PYLONBRAND", "DALYPWRPCT", "DALYPWRDV",    "DALYDVSTART",   "DALYPWRDEG",
       "DALYPWR0C",     "GPIOOPT5",      "GPIOOPT6",   "INVICNT",    "FOXESSTYPE",   "FOXESSSUBTYPE", "FOXESSMODULES",
       "CHGTAPERSTART", "CHGTAPERFLOOR", "SYSLOGPORT", "SYSLOGFAC",  "PERBMSRESETH",
-      "COLDT1",        "COLDP1",        "COLDT2",     "COLDP2",     "COLDTSTOP",     "RJXZSSOC",      "RJXZSCAP",      "CELLV1",        "CELLP1",     "CELLVSTOP",
+      "COLDT1",        "COLDP1",        "COLDT2",     "COLDP2",     "COLDTSTOP",     "CELLV1",        "CELLP1",     "CELLVSTOP",
 #ifndef SMALL_FLASH_DEVICE
       "CTVNOM",        "CTANOM",        "QNHIPN",     "QNHVO",
 #endif  // SMALL_FLASH_DEVICE
@@ -1257,6 +1257,19 @@ void init_webserver() {
       batt->set_fake_soh(value);
     }
     request->send(200, "text/plain", "Updated successfully");
+  });
+
+  // RJXZS: write SOC or pack capacity into the BMS, ishiev (2026-12-18)
+  def_route_with_auth("/updateRjxzs", server, HTTP_GET, [](AsyncWebServerRequest* request) {
+    const AsyncWebParameter* soc = request->getParam("SOC");
+    const AsyncWebParameter* capacity = request->getParam("Capacity");
+    bool sent = false;
+    if (battery && soc) {
+      sent = battery->rjxzs_set_soc(soc->value().toInt());
+    } else if (battery && capacity) {
+      sent = battery->rjxzs_set_capacity(capacity->value().toInt());
+    }
+    request->send(sent ? 200 : 400, "text/plain", sent ? "Updated successfully" : "Refused, value not sent to BMS");
   });
 
   // Route for editing balancing enabled
