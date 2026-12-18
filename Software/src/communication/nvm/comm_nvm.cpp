@@ -168,6 +168,7 @@ void init_stored_settings() {
   user_selected_rjxzs_cold_t2_C = settings.getUInt("COLDT2", 5);
   user_selected_rjxzs_cold_p2_W = settings.getUInt("COLDP2", 3400);
   user_selected_rjxzs_cold_stop_C = settings.getUInt("COLDTSTOP", 0);
+  user_selected_rjxzs_manual_soc_pct = settings.getUInt("RJXZSSOC", 100);
   user_selected_use_estimated_SOC = settings.getBool("SOCESTIMATED", false);
   user_selected_use_estimated_charge_limits = settings.getBool("CHGESTIMATED", false);
   user_selected_tesla_digital_HVIL = settings.getBool("DIGITALHVIL", false);

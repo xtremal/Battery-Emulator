@@ -685,6 +685,7 @@ int user_selected_rjxzs_cold_p1_W = 6800;
 int user_selected_rjxzs_cold_t2_C = 5;
 int user_selected_rjxzs_cold_p2_W = 3400;
 int user_selected_rjxzs_cold_stop_C = 0;
+int user_selected_rjxzs_manual_soc_pct = 100;
 /* User-selected EGMP+others settings */
 bool user_selected_use_estimated_SOC = false;
 bool user_selected_use_estimated_charge_limits = false;

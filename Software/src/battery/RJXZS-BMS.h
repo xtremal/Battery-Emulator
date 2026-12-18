@@ -33,6 +33,10 @@ class RjxzsBms : public CanBattery {
   void rjxzs_channel_on();
   void rjxzs_channel_off();
   void rjxzs_clear_historical_logs();
+  void rjxzs_set_soc();
+  uint16_t rjxzs_used_capacity() { return battery_usage_capacity; }
+  uint16_t rjxzs_pack_capacity() { return battery_pack_capacity; }
+  uint16_t rjxzs_auto_reset() { return use_capacity_to_automatically_reset; }
   BatteryHtmlRenderer& get_status_renderer() { return renderer; }
   static constexpr const char* Name = "RJXZS BMS, DIY battery";
 

@@ -367,6 +367,23 @@ void RjxzsBms::rjxzs_clear_historical_logs() {
   logging.println("RJXZS Clear historical logs command sent");
 }
 
+// Writes used capacity (cmd 0x14, Ah) so the BMS shows the SOC from settings, ishiev (2026-12-18)
+void RjxzsBms::rjxzs_set_soc() {
+  if (battery_pack_capacity == 0 || user_selected_rjxzs_manual_soc_pct > 100) {
+    logging.println("RJXZS Set SOC refused: pack capacity not read yet");
+    return;
+  }
+  // Refuse if used/pack capacity do not explain the reported SOC (unknown units)
+  const int expected_pct = 100 - (battery_usage_capacity * 100) / battery_pack_capacity;
+  if (abs(expected_pct - static_cast<int>(battery_capacity_percentage)) > 3) {
+    logging.println("RJXZS Set SOC refused: capacity values inconsistent with SOC");
+    return;
+  }
+  const uint16_t used_capacity = (battery_pack_capacity * (100 - user_selected_rjxzs_manual_soc_pct)) / 100;
+  send_rjxzs_command(0x14, used_capacity);
+  logging.printf("RJXZS Set SOC %d%%: used capacity %d sent\n", user_selected_rjxzs_manual_soc_pct, used_capacity);
+}
+
 String RjxzsHtmlRenderer::get_status_html() {
   String content;
   content += "<h4>RJXZS BMS: Charge MOS: ";
@@ -377,7 +394,15 @@ String RjxzsHtmlRenderer::get_status_html() {
   content += batt.rjxzs_default_channel_state_status();
   content += " | Log: ";
   content += batt.rjxzs_historical_log_status();
-  content += "</h4>";
+  content += "</h4><h4>Used capacity: ";
+  content += String(batt.rjxzs_used_capacity());
+  content += " | Pack capacity: ";
+  content += String(batt.rjxzs_pack_capacity());
+  content += " | Auto reset: ";
+  content += String(batt.rjxzs_auto_reset());
+  content += " | Set SOC target: ";
+  content += String(user_selected_rjxzs_manual_soc_pct);
+  content += "%</h4>";
   return content;
 }
 

@@ -1230,6 +1230,9 @@ String raw_settings_processor(const String& var, BatteryEmulatorSettingsStore& s
   if (var == "COLDTSTOP") {
     return String(settings.getUInt("COLDTSTOP", 0));
   }
+  if (var == "RJXZSSOC") {
+    return String(settings.getUInt("RJXZSSOC", 100));
+  }
 
   if (var == "FOXESSTYPE") {
     return String(settings.getUInt("FOXESSTYPE", 0));
@@ -2176,6 +2179,9 @@ String qnhck_zero_text(uint16_t zero_mV) {
 
         <label>Stop charging below (°C): </label>
         <input type='number' name='COLDTSTOP' value="%COLDTSTOP%" min="0" max="60" step="1" />
+
+        <label>SOC written to BMS by "Set RJXZS SOC" (%): </label>
+        <input type='number' name='RJXZSSOC' value="%RJXZSSOC%" min="0" max="100" step="1" />
         </div>
 
         <div class="if-socestimated">
