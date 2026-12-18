@@ -75,8 +75,10 @@ void append_cell_json(String& out, const DATALAYER_BATTERY_TYPE& pack) {
 // Page chrome. The More Battery Info link carries location.search along, so the pack selected here
 // stays selected there; the browser assembles it, nothing is built on the ESP.
 const char page_head[] = INDEX_HTML_SUBPAGE_STYLE
-    R"html(.container{display:flex;flex-wrap:wrap;justify-content:space-around}
-.cell{padding:10px;border:1px solid #fff;text-align:center}
+    R"html(body{max-width:1600px}
+#cells{display:grid;grid-template-columns:1fr 1fr;align-items:start}
+@media(max-width:900px){#cells{grid-template-columns:1fr}}
+.cell{padding:6px;border:1px solid #fff;text-align:center}
 .lv{color:red}
 .grp{border:1px solid #607D8B;margin:8px;padding:8px;border-radius:8px}
 .gt{font-weight:700;margin-bottom:6px;color:#B0BEC5}
@@ -104,7 +106,7 @@ const char panel[] =
     "<span id='lgd' class='lgd' style='color:#000' hidden></span>"
     // Outlined rather than filled, the way a min/max bar is marked in the graph.
     "<span class='lgd' style='border-color:red'>Min/Max</span></div>"
-    "<div id='cells' class='container'></div></div>";
+    "<div id='cells'></div></div>";
 
 // U = where to poll, J = the data at the time the page was sent (see append_cell_json).
 //
@@ -128,8 +130,16 @@ const char panel[] =
 // next to invisible on the two pixel wide bars of a phone.
 const char page_script[] = R"html(<script>
 const g=i=>document.getElementById(i),G=g('graph'),V=g('val'),C=g('cells'),T=g('volt'),Y=g('lgd'),P=G.parentNode;
-let d=[],b=[],p=-1,t,E=[],W;
-const N=16,H=(j,o,z=b[j])=>{G.children[j].style.background=o?'#fff':z?'#0ff':'blue';E[j].style.background=o?z?'#066':'blue':''},
+let d=[],b=[],p=-1,t,E=[],W,mn,mx;
+const H=(j,o,z=b[j])=>{G.children[j].style.background=o?'#fff':z?'#0ff':'blue';E[j].forEach(e=>e.style.background=o?z?'#066':'blue':'')},
+B=(N,L)=>{const c=document.createElement('div');d.forEach((mV,i)=>{
+if(i%N==0){const q=document.createElement('div'),s=d.slice(i,i+N),a=Math.min(...s),x=Math.max(...s);q.className='grp';q.innerHTML='<div class=gt>'+L+' '+(i/N+1)+' (cells '+(i+1)+'-'+Math.min(i+N,d.length)+')<br>min '+a+' mV / max '+x+' mV / delta '+(x-a)+' mV</div>';W=document.createElement('div');W.className='gc';q.appendChild(W);c.appendChild(q)}
+const e=document.createElement('div');
+e.className='cell';
+e.innerHTML='<span'+(mV<3000?' class=lv>':'>')+'Cell '+(i+1)+'<br>'+mV+' mV</span>';
+e.onclick=e.onmouseover=()=>S(i);
+if(mV==mn||mV==mx)e.style.borderColor='red';
+W.appendChild(e);E[i].push(e)});C.appendChild(c)},
 S=i=>{if(p in d)H(p,0);H(p=i,1);V.textContent='Cell '+(i+1)+': '+d[i]+' mV'+(b[i]?' (balancing)':'')},
 draw=j=>{
 d=j.d;b=j.b;E=[];G.textContent=C.textContent='';
@@ -137,19 +147,16 @@ const k=b.some(x=>x);
 Y.textContent=k?(j.p?'Pending':'Balancing'):j.a?'Balancing is active now!':'';
 Y.style.background=k?'#0ff':'#f90';Y.hidden=!Y.textContent;
 if(!d.length){p=-1;V.textContent='Value: ...';T.textContent=j.n?j.n+' cells configured, but cellvoltages not yet read':'Amount of cells unknown. Cellvoltages not yet read';return}
-const mn=Math.min(...d),mx=Math.max(...d),lo=mn-20,sc=180/(mx-mn+40);
+mn=Math.min(...d);mx=Math.max(...d);const lo=mn-20,sc=180/(mx-mn+40);
 T.innerHTML='Min/Max: '+mn+'/'+mx+' mV<br>Delta: '+(mx-mn)+' mV'+(j.a?' (balancing now!)':'');
 d.forEach((mV,i)=>{
-if(i%N==0){const q=document.createElement('div'),s=d.slice(i,i+N),a=Math.min(...s),x=Math.max(...s);q.className='grp';q.innerHTML='<div class=gt>Balancer '+(i/N+1)+' (cells '+(i+1)+'-'+Math.min(i+N,d.length)+')<br>min '+a+' mV / max '+x+' mV / delta '+(x-a)+' mV</div>';W=document.createElement('div');W.className='gc';q.appendChild(W);C.appendChild(q)}
-const e=document.createElement('div'),r=document.createElement('div');
-e.className='cell';
-e.innerHTML='<span'+(mV<3000?' class=lv>':'>')+'Cell '+(i+1)+'<br>'+mV+' mV</span>';
-e.onclick=e.onmouseover=()=>S(i);
+const r=document.createElement('div');
 r.className='bar';
 r.style.height=(mV-lo)*sc+20+'px';
 if(b[i])r.style.borderColor='#0ff';
-if(mV==mn||mV==mx){e.style.borderColor='red';r.style.borderColor='red'}
-G.appendChild(r);W.appendChild(e);E.push(e);H(i,0)});
+if(mV==mn||mV==mx)r.style.borderColor='red';
+G.appendChild(r);E.push([])});
+B(16,'Balancer');B(12,'Module');d.forEach((v,i)=>H(i,0));
 p in d?S(p):(p=-1,V.textContent='Value: ...')},
 tick=()=>{clearTimeout(t);if(document.hidden)return;let w=5000;
 fetch(U,{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(j=>{draw(j);w=20000}).catch(()=>0)
