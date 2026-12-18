@@ -1,28 +1,587 @@
+# Battery-Emulator logger. Double-click Start-BatteryLog.cmd to run it.
+# First run asks for the board address and web login and remembers them.
+# Every run writes into a new folder under battery-logs next to this script.
 param(
-  [string]$Url = "http://192.168.68.104/cellmonitor",
+  [string]$Url = "",
   [string]$MainUrl = "",
-  [int]$IntervalSeconds = 60,
-  [string]$OutDir = ".\cellmonitor-logs",
+  [int]$IntervalSeconds = 10,
+  [string]$OutDir = "",
   [int]$MaxCells = 0,
   [string]$InputFile = "",
   [string]$MainInputFile = "",
   [string]$CanLogUrl = "",
   [string]$CanLogInputFile = "",
   [switch]$UseCanLog,
-  [switch]$Once
+  [switch]$Once,
+  [switch]$Reconfigure,
+  [int]$UploadMinutes = 60,
+  [string]$UploadRepo = "",
+  [switch]$NoUpload
 )
+
+# ishiev (2026-11-19)
+$DefaultBoardUrl = "http://192.168.68.109"
+$DefaultUser = "admin"
+$DefaultUploadRepo = "xtremal/battery-logs"
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+[System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
 
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+if ($IntervalSeconds -lt 2) {
+  $IntervalSeconds = 2
+}
+if ($UploadMinutes -lt 5) {
+  $UploadMinutes = 5
+}
+try {
+  [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+} catch {
+}
+
+$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$ConfigPath = Join-Path $ScriptDir "log-cellmonitor.config.json"
+$Offline = ($InputFile -ne "")
+
+if ($OutDir -eq "") {
+  $OutDir = Join-Path (Join-Path $ScriptDir "battery-logs") (Get-Date).ToString("yyyy-MM-dd_HH-mm-ss")
+}
+$OutDir = (New-Item -ItemType Directory -Force -Path $OutDir).FullName
 
 $CompactCsv = Join-Path $OutDir "battery_log.csv"
 $EventsCsv = Join-Path $OutDir "battery_events.csv"
 $RjxzsCanCsv = Join-Path $OutDir "rjxzs_can_status.csv"
 $ErrorLog = Join-Path $OutDir "cellmonitor_errors.log"
+$SummaryFile = Join-Path $OutDir "summary.txt"
+$BoardEventsCsv = Join-Path $OutDir "board_events.csv"
+$MoreBatteryInfoFile = Join-Path $OutDir "more_battery_info.txt"
 $script:LastEventKey = ""
 $script:LastOpenMosEventAt = $null
+$script:AuthHeader = ""
+$script:UseLivePage = $true
+$script:UseAdvancedPage = $true
+$script:CsvState = @{}
+$script:ErrorState = @{}
+$script:Energy = @{
+  Clock = [System.Diagnostics.Stopwatch]::StartNew()
+  LastAt = $null
+  LastPowerW = $null
+  LastCurrentA = $null
+  DischargedWh = 0.0
+  ChargedWh = 0.0
+  DischargedAh = 0.0
+  ChargedAh = 0.0
+  MeasuredSeconds = 0.0
+  GapSeconds = 0.0
+}
+$script:Upload = @{
+  Token = ""
+  Repo = ""
+  RunName = [System.IO.Path]::GetFileName($OutDir)
+  SentLines = @{}
+  Parts = @{}
+  NextAt = 120.0
+}
+$script:BoardEvents = @{
+  Seen = @{}
+  NextAt = 0.0
+  FirstPoll = $true
+}
+$script:LastAdvancedText = ""
+$script:Stats = @{
+  StartedAt = Get-Date
+  LastSampleAt = $null
+  SamplesOk = 0
+  SamplesFailed = 0
+  FirstRemainingKwh = $null
+  LastRemainingKwh = $null
+  FirstSocPct = $null
+  LastSocPct = $null
+}
+
+function Get-TimestampText {
+  return (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz")
+}
+
+# Repeated identical errors are written once, then every 30th time.
+function Write-ErrorLine {
+  param(
+    [string]$Category,
+    [string]$Message
+  )
+
+  $state = $script:ErrorState[$Category]
+  if ($null -ne $state -and $state.Message -eq $Message) {
+    $state.Repeats++
+    if (($state.Repeats % 30) -ne 0) {
+      return
+    }
+    $Message = "$Message (repeated $($state.Repeats) times)"
+  } else {
+    $script:ErrorState[$Category] = @{ Message = $Message; Repeats = 1 }
+  }
+
+  $line = "{0} {1} {2}" -f (Get-TimestampText), $Category, $Message
+  try {
+    [System.IO.File]::AppendAllText($ErrorLog, $line + "`r`n")
+  } catch {
+  }
+  Write-Warning $line
+}
+
+function Clear-ErrorLine {
+  param([string]$Category)
+
+  if ($script:ErrorState.ContainsKey($Category)) {
+    $script:ErrorState.Remove($Category)
+    Write-Host ("{0} {1} recovered" -f (Get-TimestampText), $Category)
+  }
+}
+
+function Get-HttpStatusCode {
+  param($ErrorRecord)
+
+  try {
+    $response = $ErrorRecord.Exception.Response
+    if ($null -ne $response) {
+      return [int]$response.StatusCode
+    }
+  } catch {
+  }
+  return 0
+}
+
+function ConvertTo-BaseUrl {
+  param([string]$Address)
+
+  $text = $Address.Trim()
+  if ($text -eq "") {
+    return ""
+  }
+  if ($text -notmatch "^[a-zA-Z][a-zA-Z0-9+.-]*://") {
+    $text = "http://" + $text
+  }
+  $uri = [System.Uri]$text
+  return $uri.GetLeftPart([System.UriPartial]::Authority)
+}
+
+function Set-AuthHeader {
+  param(
+    [string]$User,
+    [string]$Password
+  )
+
+  if ($User -eq "") {
+    $script:AuthHeader = ""
+    return
+  }
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($User + ":" + $Password)
+  $script:AuthHeader = "Basic " + [System.Convert]::ToBase64String($bytes)
+}
+
+function Protect-Text {
+  param([string]$Text)
+
+  if ($Text -eq "") {
+    return ""
+  }
+  $secure = ConvertTo-SecureString -String $Text -AsPlainText -Force
+  return ConvertFrom-SecureString -SecureString $secure
+}
+
+function Unprotect-Text {
+  param([string]$Text)
+
+  if ($Text -eq "") {
+    return ""
+  }
+  $secure = ConvertTo-SecureString -String $Text
+  return (New-Object System.Net.NetworkCredential("", $secure)).Password
+}
+
+function Get-JsonText {
+  param(
+    $Object,
+    [string]$Name
+  )
+
+  $property = $Object.PSObject.Properties[$Name]
+  if ($null -eq $property -or $null -eq $property.Value) {
+    return ""
+  }
+  return [string]$property.Value
+}
+
+function Read-SavedConfig {
+  if (-not (Test-Path -LiteralPath $ConfigPath)) {
+    return $null
+  }
+  try {
+    $saved = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json
+    return @{
+      Url = Get-JsonText $saved "url"
+      User = Get-JsonText $saved "user"
+      Password = Unprotect-Text (Get-JsonText $saved "password")
+      UploadRepo = Get-JsonText $saved "upload_repo"
+      UploadToken = Unprotect-Text (Get-JsonText $saved "upload_token")
+      UploadAsked = ((Get-JsonText $saved "upload_asked") -eq "True")
+    }
+  } catch {
+    Write-Warning "Saved settings could not be read, asking again. ($($_.Exception.Message))"
+    return $null
+  }
+}
+
+# Password and token are stored encrypted for the current Windows user only.
+function Save-Config {
+  param([hashtable]$Config)
+
+  $json = [pscustomobject]@{
+    url = $Config.Url
+    user = $Config.User
+    password = Protect-Text $Config.Password
+    upload_repo = $Config.UploadRepo
+    upload_token = Protect-Text $Config.UploadToken
+    upload_asked = [string]$Config.UploadAsked
+  } | ConvertTo-Json
+  [System.IO.File]::WriteAllText($ConfigPath, $json)
+}
+
+function Read-SecretFromUser {
+  param([string]$Prompt)
+
+  $secure = Read-Host $Prompt -AsSecureString
+  return (New-Object System.Net.NetworkCredential("", $secure)).Password
+}
+
+function Read-ConfigFromUser {
+  param(
+    [string]$DefaultUrl,
+    [string]$DefaultUser
+  )
+
+  while ($true) {
+    $address = Read-Host "Board address (IP) [Enter = $DefaultUrl]"
+    if ($address.Trim() -eq "") {
+      $address = $DefaultUrl
+    }
+    try {
+      $base = ConvertTo-BaseUrl $address
+    } catch {
+      $base = ""
+    }
+    if ($base -ne "") {
+      break
+    }
+    Write-Host "That does not look like an address."
+  }
+
+  $user = (Read-Host "Web username [Enter = $DefaultUser, - = the board has no login]").Trim()
+  if ($user -eq "") {
+    $user = $DefaultUser
+  } elseif ($user -eq "-") {
+    $user = ""
+  }
+  $password = ""
+  if ($user -ne "") {
+    $password = Read-SecretFromUser "Web password for $user"
+  }
+  return @{ Url = $base; User = $user; Password = $password }
+}
+
+# Returns "ok", "auth" (wrong login) or "unreachable".
+function Test-Board {
+  try {
+    [void](Get-MainPageContent -Attempts 1)
+    return "ok"
+  } catch {
+    if ((Get-HttpStatusCode $_) -eq 401) {
+      return "auth"
+    }
+    Write-Host "  $($_.Exception.Message)"
+    return "unreachable"
+  }
+}
+
+function Initialize-Connection {
+  $saved = Read-SavedConfig
+  $config = $null
+  $asked = $false
+  if ($Url -ne "") {
+    $config = @{ Url = (ConvertTo-BaseUrl $Url); User = $DefaultUser; Password = "" }
+    if ($null -ne $saved -and $saved.Url -eq $config.Url) {
+      $config = $saved
+    }
+  } elseif (-not $Reconfigure) {
+    $config = $saved
+  }
+
+  while ($true) {
+    if ($null -eq $config) {
+      if ($null -eq $saved -and -not $asked -and -not $Reconfigure) {
+        # First run: the defaults are used, only the password is asked.
+        Write-Host "Board: $DefaultBoardUrl   user: $DefaultUser"
+        $config = @{ Url = $DefaultBoardUrl; User = $DefaultUser; Password = (Read-SecretFromUser "Web password for $DefaultUser") }
+      } else {
+        $promptUrl = $DefaultBoardUrl
+        $promptUser = $DefaultUser
+        if ($null -ne $saved) {
+          $promptUrl = $saved.Url
+          if ($saved.User -ne "") {
+            $promptUser = $saved.User
+          }
+        }
+        $config = Read-ConfigFromUser -DefaultUrl $promptUrl -DefaultUser $promptUser
+      }
+      $asked = $true
+    }
+
+    $script:BaseUrl = $config.Url
+    $script:Url = $config.Url + "/cellmonitor"
+    Set-AuthHeader -User $config.User -Password $config.Password
+    Write-Host "Checking $($config.Url) ..."
+    $result = Test-Board
+
+    if ($result -eq "ok") {
+      break
+    }
+    if ($result -eq "auth") {
+      Write-Host "The board refused the username or password. Enter them again."
+      $config = $null
+      $asked = $true
+      continue
+    }
+    if ($asked) {
+      $answer = Read-Host "The board did not answer. Enter = type the address again, K = keep it and wait for the board"
+      if ($answer.Trim().ToUpperInvariant() -ne "K") {
+        $config = $null
+        continue
+      }
+    } else {
+      Write-Host "The board did not answer. Logging starts anyway and retries until it does."
+      Write-Host "Wrong address? Close this window and delete $ConfigPath"
+    }
+    break
+  }
+
+  foreach ($key in @("UploadRepo", "UploadToken")) {
+    if (-not $config.ContainsKey($key)) {
+      $config[$key] = if ($null -ne $saved) { $saved[$key] } else { "" }
+    }
+  }
+  if (-not $config.ContainsKey("UploadAsked")) {
+    $config["UploadAsked"] = if ($null -ne $saved) { $saved.UploadAsked } else { $false }
+  }
+  if ($UploadRepo -ne "") {
+    $config.UploadRepo = $UploadRepo
+  } elseif ($config.UploadRepo -eq "") {
+    $config.UploadRepo = $DefaultUploadRepo
+  }
+
+  if (-not $NoUpload -and ($Reconfigure -or -not $config.UploadAsked)) {
+    Write-Host ""
+    Write-Host "Logs can be uploaded to https://github.com/$($config.UploadRepo) every $UploadMinutes minutes."
+    $token = Read-SecretFromUser "GitHub token for that repository (just Enter = no change / no upload)"
+    if ($token.Trim() -ne "") {
+      $config.UploadToken = $token.Trim()
+    }
+    $config.UploadAsked = $true
+    $asked = $true
+  }
+
+  if (-not $NoUpload) {
+    $script:Upload.Repo = $config.UploadRepo
+    $script:Upload.Token = $config.UploadToken
+  }
+
+  if ($asked) {
+    try {
+      Save-Config -Config $config
+      Write-Host "Settings saved, you will not be asked again."
+    } catch {
+      Write-Warning "Settings could not be saved: $($_.Exception.Message)"
+    }
+  }
+}
+
+# Creates or replaces one file in the upload repository.
+function Send-GitHubFile {
+  param(
+    [string]$RepoPath,
+    [string]$Text
+  )
+
+  $upload = $script:Upload
+  $uri = "https://api.github.com/repos/" + $upload.Repo + "/contents/" + $RepoPath
+  $headers = @{ Authorization = "Bearer " + $upload.Token; Accept = "application/vnd.github+json" }
+  $body = @{
+    message = "log " + $RepoPath
+    content = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Text))
+  }
+
+  try {
+    [void](Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -Body (ConvertTo-Json $body) -ContentType "application/json" -TimeoutSec 30 -UseBasicParsing)
+  } catch {
+    $status = Get-HttpStatusCode $_
+    if ($status -ne 422 -and $status -ne 409) {
+      throw
+    }
+    # The file is already there: replace it.
+    $existing = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -TimeoutSec 30 -UseBasicParsing
+    $body["sha"] = [string]$existing.sha
+    [void](Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -Body (ConvertTo-Json $body) -ContentType "application/json" -TimeoutSec 30 -UseBasicParsing)
+  }
+}
+
+# Uploads the CSV rows written since the last upload as new numbered part files,
+# plus the current summary and error log. Never stops the logging.
+function Send-LogUploads {
+  $upload = $script:Upload
+  if ($upload.Token -eq "" -or $upload.Repo -eq "") {
+    return $true
+  }
+
+  $prefix = $upload.RunName + "/"
+  $maxLines = 5000
+  try {
+    foreach ($file in @(Get-ChildItem -LiteralPath $OutDir -Filter "*.csv" | Sort-Object Name)) {
+      $lines = [System.IO.File]::ReadAllLines($file.FullName)
+      $sent = 1
+      if ($upload.SentLines.ContainsKey($file.Name)) {
+        $sent = $upload.SentLines[$file.Name]
+      }
+      while ($lines.Count -gt $sent) {
+        $last = [Math]::Min($lines.Count, $sent + $maxLines) - 1
+        $part = 1
+        if ($upload.Parts.ContainsKey($file.Name)) {
+          $part = $upload.Parts[$file.Name] + 1
+        }
+        $chunk = @($lines[0]) + @($lines[$sent..$last])
+        $name = "{0}{1}.part{2:D4}.csv" -f $prefix, [System.IO.Path]::GetFileNameWithoutExtension($file.Name), $part
+        Send-GitHubFile -RepoPath $name -Text (($chunk -join "`n") + "`n")
+        $sent = $last + 1
+        $upload.SentLines[$file.Name] = $sent
+        $upload.Parts[$file.Name] = $part
+      }
+    }
+
+    if ($script:LastAdvancedText -ne "") {
+      try {
+        [System.IO.File]::WriteAllText($MoreBatteryInfoFile, "Read at " + (Get-TimestampText) + "`r`n" + ($script:LastAdvancedText -replace "`n", "`r`n") + "`r`n")
+      } catch {
+      }
+    }
+
+    foreach ($name in @("summary.txt", "more_battery_info.txt", "cellmonitor_errors.log")) {
+      $path = Join-Path $OutDir $name
+      if (Test-Path -LiteralPath $path) {
+        Send-GitHubFile -RepoPath ($prefix + $name) -Text ([System.IO.File]::ReadAllText($path))
+      }
+    }
+
+    Clear-ErrorLine "UPLOAD_ERROR"
+    Write-Host ("{0}  uploaded to https://github.com/{1}/tree/HEAD/{2}" -f (Get-Date).ToString("HH:mm:ss"), $upload.Repo, $upload.RunName)
+    return $true
+  } catch {
+    $message = $_.Exception.Message
+    $status = Get-HttpStatusCode $_
+    if ($status -eq 401 -or $status -eq 403 -or $status -eq 404) {
+      $message = "GitHub refused the token or repository $($upload.Repo) (HTTP $status). Run Start-BatteryLog.cmd -Reconfigure to enter a new token."
+    }
+    Write-ErrorLine "UPLOAD_ERROR" $message
+    return $false
+  }
+}
+
+# Keeps Windows from going to sleep while logging. Closing a laptop lid still sleeps.
+function Set-KeepAwake {
+  param([bool]$On)
+
+  try {
+    if (-not ("BatteryLog.Power" -as [type])) {
+      Add-Type -Namespace BatteryLog -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+    }
+    $flags = if ($On) { [uint32]2147483649 } else { [uint32]2147483648 }
+    [void][BatteryLog.Power]::SetThreadExecutionState($flags)
+  } catch {
+  }
+}
+
+function ConvertTo-CsvField {
+  param($Value)
+
+  if ($null -eq $Value) {
+    return '""'
+  }
+  if ($Value -is [double] -or $Value -is [single] -or $Value -is [decimal]) {
+    $text = ([double]$Value).ToString("0.####", [System.Globalization.CultureInfo]::InvariantCulture)
+  } else {
+    $text = [string]$Value
+  }
+  return '"' + $text.Replace('"', '""') + '"'
+}
+
+# Appends one row. A changed column set starts a new numbered file, and rows
+# wait in memory while the file is locked (for example open in Excel).
+function Write-CsvRow {
+  param(
+    [string]$BasePath,
+    [System.Collections.IDictionary]$Row
+  )
+
+  $header = (@($Row.Keys) | ForEach-Object { '"' + $_ + '"' }) -join ","
+  $line = (@($Row.Values) | ForEach-Object { ConvertTo-CsvField $_ }) -join ","
+
+  $state = $script:CsvState[$BasePath]
+  if ($null -eq $state) {
+    $state = @{ Path = $BasePath; Header = ""; Index = 1; Pending = New-Object System.Collections.Generic.List[object] }
+    $script:CsvState[$BasePath] = $state
+    if (Test-Path -LiteralPath $BasePath) {
+      $first = Get-Content -LiteralPath $BasePath -TotalCount 1 -Encoding UTF8
+      if ($null -ne $first) {
+        $state.Header = ([string]$first).TrimStart([char]0xFEFF)
+      }
+    }
+  }
+
+  if ($state.Header -ne $header) {
+    if ($state.Header -ne "") {
+      $state.Index++
+      $directory = [System.IO.Path]::GetDirectoryName($BasePath)
+      $name = [System.IO.Path]::GetFileNameWithoutExtension($BasePath)
+      $state.Path = Join-Path $directory ("{0}_{1}.csv" -f $name, $state.Index)
+    }
+    $state.Header = $header
+    $state.Pending.Add(@($state.Path, $header))
+  }
+  $state.Pending.Add(@($state.Path, $line))
+
+  $encoding = New-Object System.Text.UTF8Encoding($true)
+  try {
+    while ($state.Pending.Count -gt 0) {
+      $item = $state.Pending[0]
+      [System.IO.File]::AppendAllText([string]$item[0], [string]$item[1] + "`r`n", $encoding)
+      $state.Pending.RemoveAt(0)
+    }
+    Clear-ErrorLine "FILE_LOCKED"
+  } catch {
+    Write-ErrorLine "FILE_LOCKED" "Cannot write $($state.Path), close it in Excel. $($state.Pending.Count) rows are waiting in memory."
+    while ($state.Pending.Count -gt 20000) {
+      $state.Pending.RemoveAt(0)
+    }
+  }
+}
+
+function Get-BoardUrl {
+  param([string]$Path)
+
+  $builder = [System.UriBuilder]::new($Url)
+  $builder.Path = $Path
+  $builder.Query = ""
+  $builder.Fragment = ""
+  return $builder.Uri.AbsoluteUri
+}
 
 function Get-MainPageUrl {
   if ($MainUrl -ne "") {
@@ -51,24 +610,91 @@ function Get-CanLogPageUrl {
 function Get-PageContent {
   param(
     [string]$Url,
-    [string]$InputFile
+    [string]$InputFile,
+    [int]$Attempts = 3
   )
 
   if ($InputFile -ne "") {
     return Get-Content -Raw -Path $InputFile
   }
 
-  $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 20
-  return $response.Content
+  $lastError = $null
+  for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+    try {
+      $request = @{ Uri = $Url; UseBasicParsing = $true; TimeoutSec = 15 }
+      if ($script:AuthHeader -ne "") {
+        $request["Headers"] = @{ Authorization = $script:AuthHeader }
+      }
+      $response = Invoke-WebRequest @request
+      $content = $response.Content
+      if ($content -is [byte[]]) {
+        return [System.Text.Encoding]::UTF8.GetString($content)
+      }
+      return [string]$content
+    } catch {
+      $lastError = $_
+      $status = Get-HttpStatusCode $_
+      if ($status -ge 400 -and $status -lt 500) {
+        break
+      }
+      if ($attempt -lt $Attempts) {
+        Start-Sleep -Milliseconds 700
+      }
+    }
+  }
+  throw $lastError
+}
+
+# Newer firmware serves the live part of the main page on /live; older has only /.
+function Get-MainPageContent {
+  param([int]$Attempts = 3)
+
+  if ($MainInputFile -ne "" -or $MainUrl -ne "") {
+    return Get-PageContent -Url (Get-MainPageUrl) -InputFile $MainInputFile -Attempts $Attempts
+  }
+
+  if ($script:UseLivePage) {
+    try {
+      return Get-PageContent -Url (Get-BoardUrl "/live") -InputFile "" -Attempts $Attempts
+    } catch {
+      if ((Get-HttpStatusCode $_) -ne 404) {
+        throw
+      }
+      $script:UseLivePage = $false
+    }
+  }
+  return Get-PageContent -Url (Get-MainPageUrl) -InputFile "" -Attempts $Attempts
+}
+
+# Newer firmware shows the RJXZS status line on the More Battery Info page.
+function Get-AdvancedPageText {
+  if ($Offline -or -not $script:UseAdvancedPage) {
+    return ""
+  }
+  try {
+    $html = Get-PageContent -Url (Get-BoardUrl "/advanced") -InputFile ""
+    $text = Convert-HtmlToText -Html $html
+    $script:LastAdvancedText = $text
+    return $text
+  } catch {
+    if ((Get-HttpStatusCode $_) -eq 404) {
+      $script:UseAdvancedPage = $false
+    } else {
+      Write-ErrorLine "ADVANCED_PAGE_ERROR" $_.Exception.Message
+    }
+    return ""
+  }
 }
 
 function Convert-HtmlToText {
   param([string]$Html)
 
-  $text = $Html -replace "(?i)<br\s*/?>", "`n"
+  $text = $Html -replace "(?is)<(script|style)\b.*?</\1>", " "
+  $text = $text -replace "(?i)<br\s*/?>", "`n"
   $text = $text -replace "(?i)</h[1-6]>", "`n"
   $text = $text -replace "(?i)</div>", "`n"
   $text = $text -replace "<[^>]+>", " "
+  $text = $text -replace "(?i)&percnt;", "%"
   $text = [System.Net.WebUtility]::HtmlDecode($text)
   $text = $text -replace "\u00a0", " "
   $text = $text -replace "[ \t]+", " "
@@ -143,13 +769,93 @@ function Convert-PowerToW {
   return [int]$Value
 }
 
+# Reads the board's Events page once a minute and appends new or repeated
+# events to board_events.csv. The page gives each event's age in milliseconds.
+function Update-BoardEvents {
+  if ($Offline) {
+    return
+  }
+  $state = $script:BoardEvents
+  $now = $script:Energy.Clock.Elapsed.TotalSeconds
+  if ($now -lt $state.NextAt) {
+    return
+  }
+  $state.NextAt = $now + 60
+
+  try {
+    $html = Get-PageContent -Url (Get-BoardUrl "/events") -InputFile "" -Attempts 1
+    $polledAt = Get-Date
+    $pattern = "<div class='event'[^>]*>\s*<div>([^<]*)</div>\s*<div>([^<]*)</div>\s*<div class='sec-ago'>(\d+)</div>\s*<div>([^<]*)</div>\s*<div>([^<]*)</div>\s*<div>(.*?)</div>"
+    $found = @([regex]::Matches($html, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline))
+    for ($i = $found.Count - 1; $i -ge 0; $i--) {
+      $groups = $found[$i].Groups
+      $name = [System.Net.WebUtility]::HtmlDecode($groups[1].Value).Trim()
+      $count = $groups[4].Value.Trim()
+      if ($state.Seen.ContainsKey($name) -and $state.Seen[$name] -eq $count) {
+        continue
+      }
+      $state.Seen[$name] = $count
+      $level = [System.Net.WebUtility]::HtmlDecode($groups[2].Value).Trim()
+      $message = [System.Net.WebUtility]::HtmlDecode(($groups[6].Value -replace "<[^>]+>", " ")).Trim()
+      $ageMs = [double]$groups[3].Value
+      $eventTime = $polledAt.AddMilliseconds(-$ageMs)
+      Write-CsvRow -BasePath $BoardEventsCsv -Row ([ordered]@{
+        seen_at = $polledAt.ToString("yyyy-MM-ddTHH:mm:sszzz")
+        event_time = $eventTime.ToString("yyyy-MM-ddTHH:mm:sszzz")
+        event = $name
+        level = $level
+        occurrences = $count
+        data = $groups[5].Value.Trim()
+        message = $message
+      })
+      if (-not $state.FirstPoll) {
+        Write-Host ("{0}  board event: {1} ({2}) {3}" -f $polledAt.ToString("HH:mm:ss"), $name, $level, $message) -ForegroundColor Yellow
+      }
+    }
+    $state.FirstPoll = $false
+    Clear-ErrorLine "EVENTS_PAGE_ERROR"
+  } catch {
+    Write-ErrorLine "EVENTS_PAGE_ERROR" $_.Exception.Message
+  }
+}
+
+function Get-CapacityKwh {
+  param(
+    [string]$Text,
+    [string]$Label
+  )
+
+  $pattern = [regex]::Escape($Label) + ":\s*([-+]?\d+(?:\.\d+)?)\s*(kWh|Wh)"
+  $value = Get-NumberMatch -Text $Text -Pattern $pattern
+  if ($null -eq $value) {
+    return $null
+  }
+  $unit = [regex]::Match($Text, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Groups[2].Value
+  if ($unit -ieq "Wh") {
+    return [Math]::Round($value / 1000, 3)
+  }
+  return $value
+}
+
+function Set-RjxzsStatus {
+  param(
+    [pscustomobject]$Sample,
+    [string]$Text
+  )
+
+  $Sample.RjxzsChargeMos = Get-TextMatch -Text $Text -Pattern "RJXZS BMS:\s*Charge MOS:\s*([^|\r\n]+)"
+  $Sample.RjxzsDischargeMos = Get-TextMatch -Text $Text -Pattern "Discharge MOS:\s*([^|\r\n]+)"
+  $Sample.RjxzsDefaultChannel = Get-TextMatch -Text $Text -Pattern "Default channel:\s*([^|\r\n]+)"
+  $Sample.RjxzsLog = Get-TextMatch -Text $Text -Pattern "\|\s*Log:\s*([^\r\n]+)"
+}
+
 function Get-MainSample {
   param([string]$Html)
 
   $text = Convert-HtmlToText -Html $Html
   $socPct = Get-NumberMatch -Text $text -Pattern "SOC:\s*([-+]?\d+(?:\.\d+)?)\s*%"
-  $totalCapacityKwh = Get-NumberMatch -Text $text -Pattern "Total capacity:\s*([-+]?\d+(?:\.\d+)?)\s*kWh"
-  $remainingCapacityKwh = Get-NumberMatch -Text $text -Pattern "Remaining capacity:\s*([-+]?\d+(?:\.\d+)?)\s*kWh"
+  $totalCapacityKwh = Get-CapacityKwh -Text $text -Label "Total capacity"
+  $remainingCapacityKwh = Get-CapacityKwh -Text $text -Label "Remaining capacity"
   $powerValue = Get-NumberMatch -Text $text -Pattern "Power:\s*([-+]?\d+(?:\.\d+)?)\s*(kW|W)"
   $powerUnit = Get-TextMatch -Text $text -Pattern "Power:\s*[-+]?\d+(?:\.\d+)?\s*(kW|W)"
   $maxChargeValue = Get-NumberMatch -Text $text -Pattern "Max charge power:\s*([-+]?\d+(?:\.\d+)?)\s*(kW|W)"
@@ -161,9 +867,18 @@ function Get-MainSample {
     $socPct = [Math]::Round(($remainingCapacityKwh / $totalCapacityKwh) * 100, 2)
   }
 
-  return [pscustomobject]@{
-    Software = Get-TextMatch -Text $text -Pattern "Software:\s*([^\s]+)"
-    BoardTemperatureC = Get-NumberMatch -Text $text -Pattern "Hardware:.*?@\s*([-+]?\d+(?:\.\d+)?)\s*[^0-9\r\n]*C"
+  $software = Get-TextMatch -Text $text -Pattern "Software:\s*([^\s]+)"
+  if ($software -eq "") {
+    $software = Get-TextMatch -Text $text -Pattern "(?m)^\s*(\S[^\r\n]*?)\s+running on\s"
+  }
+  $boardTemperatureC = Get-NumberMatch -Text $text -Pattern "Hardware:.*?@\s*([-+]?\d+(?:\.\d+)?)\s*[^0-9\r\n]*C"
+  if ($null -eq $boardTemperatureC) {
+    $boardTemperatureC = Get-NumberMatch -Text $text -Pattern "running on[^\r\n]*?@\s*([-+]?\d+(?:\.\d+)?)"
+  }
+
+  $sample = [pscustomobject]@{
+    Software = $software
+    BoardTemperatureC = $boardTemperatureC
     SocPct = $socPct
     SohPct = Get-NumberMatch -Text $text -Pattern "SOH:\s*([-+]?\d+(?:\.\d+)?)\s*%"
     VoltageV = Get-NumberMatch -Text $text -Pattern "Voltage:\s*([-+]?\d+(?:\.\d+)?)\s*V"
@@ -180,10 +895,118 @@ function Get-MainSample {
     BatteryState = Get-TextMatch -Text $text -Pattern "(Battery (?:idle|charging[^\r\n]*|discharging[^\r\n]*))"
     SystemStatus = Get-TextMatch -Text $text -Pattern "System status:\s*([^\r\n]+)"
     PowerStatus = Get-TextMatch -Text $text -Pattern "Power status:\s*([^\r\n]+)"
-    RjxzsChargeMos = Get-TextMatch -Text $text -Pattern "RJXZS BMS:\s*Charge MOS:\s*([^|\r\n]+)"
-    RjxzsDischargeMos = Get-TextMatch -Text $text -Pattern "Discharge MOS:\s*([^|\r\n]+)"
-    RjxzsDefaultChannel = Get-TextMatch -Text $text -Pattern "Default channel:\s*([^|\r\n]+)"
-    RjxzsLog = Get-TextMatch -Text $text -Pattern "Log:\s*([^\r\n]+)"
+    RjxzsChargeMos = ""
+    RjxzsDischargeMos = ""
+    RjxzsDefaultChannel = ""
+    RjxzsLog = ""
+  }
+
+  Set-RjxzsStatus -Sample $sample -Text $text
+  if ($sample.RjxzsChargeMos -eq "") {
+    $advancedText = Get-AdvancedPageText
+    if ($advancedText -ne "") {
+      Set-RjxzsStatus -Sample $sample -Text $advancedText
+      if ($sample.RjxzsChargeMos -eq "") {
+        $script:UseAdvancedPage = $false
+      }
+    }
+  }
+
+  if ($null -eq $sample.VoltageV -and $null -eq $sample.CurrentA -and $null -eq $sample.SocPct) {
+    throw "Main page has no battery values"
+  }
+  return $sample
+}
+
+# Power from voltage x current: the page rounds its own figure to 100 W above 1 kW.
+function Get-SamplePowerW {
+  param([pscustomobject]$MainSample)
+
+  if ($null -eq $MainSample) {
+    return $null
+  }
+  if ($null -ne $MainSample.VoltageV -and $null -ne $MainSample.CurrentA) {
+    return [Math]::Round($MainSample.VoltageV * $MainSample.CurrentA, 1)
+  }
+  if ($null -ne $MainSample.PowerW) {
+    return [double]$MainSample.PowerW
+  }
+  return $null
+}
+
+# Negative current and power mean discharge. Gaps longer than a few intervals are not counted.
+function Update-Energy {
+  param([pscustomobject]$MainSample)
+
+  $energy = $script:Energy
+  $powerW = Get-SamplePowerW $MainSample
+  if ($null -eq $powerW) {
+    return
+  }
+  $currentA = $MainSample.CurrentA
+  $now = $energy.Clock.Elapsed.TotalSeconds
+
+  if ($null -ne $energy.LastAt) {
+    $seconds = $now - $energy.LastAt
+    $maxGap = [Math]::Max(3 * $IntervalSeconds, 120)
+    if ($seconds -gt 0 -and $seconds -le $maxGap) {
+      $wh = (($powerW + $energy.LastPowerW) / 2) * $seconds / 3600
+      if ($wh -lt 0) { $energy.DischargedWh -= $wh } else { $energy.ChargedWh += $wh }
+      if ($null -ne $currentA -and $null -ne $energy.LastCurrentA) {
+        $ah = (($currentA + $energy.LastCurrentA) / 2) * $seconds / 3600
+        if ($ah -lt 0) { $energy.DischargedAh -= $ah } else { $energy.ChargedAh += $ah }
+      }
+      $energy.MeasuredSeconds += $seconds
+    } elseif ($seconds -gt $maxGap) {
+      $energy.GapSeconds += $seconds
+    }
+  }
+
+  $energy.LastAt = $now
+  $energy.LastPowerW = $powerW
+  $energy.LastCurrentA = $currentA
+}
+
+function Format-Duration {
+  param([double]$Seconds)
+
+  $span = [TimeSpan]::FromSeconds([Math]::Round($Seconds))
+  return "{0:00}:{1:00}:{2:00}" -f [Math]::Floor($span.TotalHours), $span.Minutes, $span.Seconds
+}
+
+function Get-SummaryText {
+  $energy = $script:Energy
+  $stats = $script:Stats
+  $lines = @()
+  $lines += "Battery log summary"
+  $lines += "Folder:            $OutDir"
+  $lines += "Started:           " + $stats.StartedAt.ToString("yyyy-MM-dd HH:mm:ss")
+  if ($null -ne $stats.LastSampleAt) {
+    $lines += "Last sample:       " + $stats.LastSampleAt.ToString("yyyy-MM-dd HH:mm:ss")
+  }
+  $lines += "Samples:           $($stats.SamplesOk) ok, $($stats.SamplesFailed) failed"
+  $lines += "Time measured:     " + (Format-Duration $energy.MeasuredSeconds) + "  (not measured, gaps: " + (Format-Duration $energy.GapSeconds) + ")"
+  $lines += ""
+  $lines += ("Discharged (used): {0:0.000} kWh   {1:0.00} Ah" -f ($energy.DischargedWh / 1000), $energy.DischargedAh)
+  $lines += ("Charged:           {0:0.000} kWh   {1:0.00} Ah" -f ($energy.ChargedWh / 1000), $energy.ChargedAh)
+  $lines += ("Net (charged - used): {0:0.000} kWh" -f (($energy.ChargedWh - $energy.DischargedWh) / 1000))
+  if ($energy.MeasuredSeconds -gt 0) {
+    $hours = $energy.MeasuredSeconds / 3600
+    $lines += ("Average discharge: {0:0} W   average charge: {1:0} W" -f ($energy.DischargedWh / $hours), ($energy.ChargedWh / $hours))
+  }
+  if ($null -ne $stats.FirstRemainingKwh -and $null -ne $stats.LastRemainingKwh) {
+    $lines += ("BMS remaining capacity: {0:0.0} -> {1:0.0} kWh (change {2:0.0} kWh)" -f $stats.FirstRemainingKwh, $stats.LastRemainingKwh, ($stats.LastRemainingKwh - $stats.FirstRemainingKwh))
+  }
+  if ($null -ne $stats.FirstSocPct -and $null -ne $stats.LastSocPct) {
+    $lines += ("SOC: {0:0.##} % -> {1:0.##} %" -f $stats.FirstSocPct, $stats.LastSocPct)
+  }
+  return ($lines -join "`r`n") + "`r`n"
+}
+
+function Write-Summary {
+  try {
+    [System.IO.File]::WriteAllText($SummaryFile, (Get-SummaryText))
+  } catch {
   }
 }
 
@@ -331,7 +1154,7 @@ function Write-EventIfNeeded {
     return
   }
 
-  [pscustomobject][ordered]@{
+  Write-CsvRow -BasePath $EventsCsv -Row ([ordered]@{
     timestamp = $CellSample.Timestamp
     reason = ($reasons | Select-Object -Unique) -join ";"
     recovery_observation = Get-RecoveryObservation -CellSample $CellSample -MainSample $MainSample -RjxzsCanStatus $RjxzsCanStatus
@@ -357,7 +1180,7 @@ function Write-EventIfNeeded {
     max_cell = $CellSample.MaxCell
     temperature_min_c = $MainSample.TemperatureMinC
     temperature_max_c = $MainSample.TemperatureMaxC
-  } | Export-Csv -Path $EventsCsv -NoTypeInformation -Append -Encoding UTF8
+  })
 
   $script:LastEventKey = $eventKey
   if ($mosOpen) {
@@ -537,7 +1360,7 @@ function Write-RjxzsCanStatus {
     return
   }
 
-  [pscustomobject][ordered]@{
+  Write-CsvRow -BasePath $RjxzsCanCsv -Row ([ordered]@{
     timestamp = $RjxzsCanStatus.Timestamp
     source_url = $RjxzsCanStatus.SourceUrl
     status_frame_seen = $RjxzsCanStatus.StatusFrameSeen
@@ -570,21 +1393,39 @@ function Write-RjxzsCanStatus {
     overcharge = $RjxzsCanStatus.Overcharge
     overtemperature = $RjxzsCanStatus.Overtemperature
     equalization_starting_voltage_mv = $RjxzsCanStatus.EqualizationStartingVoltageMv
-  } | Export-Csv -Path $RjxzsCanCsv -NoTypeInformation -Append -Encoding UTF8
+  })
 }
 
+# Newer firmware: JSON {"d":[mV...],"b":[0/1...]}, alone or as J={...} in the page.
+# Older firmware: "const data = [...]" and "const balancing = [...]" in the page.
 function Get-CellmonitorSample {
   param([string]$Html)
 
-  $dataItems = Get-JsArrayItems -Html $Html -ArrayName "data"
-  $balancingItems = Get-JsArrayItems -Html $Html -ArrayName "balancing"
-
-  if ($dataItems.Count -eq 0) {
-    throw "Cell voltage array is empty"
+  $json = ""
+  $trimmed = $Html.TrimStart()
+  if ($trimmed.StartsWith("{")) {
+    $json = $trimmed
+  } else {
+    $match = [regex]::Match($Html, "J=(\{.*?\});", [System.Text.RegularExpressions.RegexOptions]::Singleline)
+    if ($match.Success) {
+      $json = $match.Groups[1].Value
+    }
   }
 
-  $voltages = @($dataItems | ForEach-Object { [int]$_ })
-  $balancing = @($balancingItems | ForEach-Object { $_.ToLowerInvariant() -eq "true" })
+  if ($json -ne "") {
+    $parsed = ConvertFrom-Json -InputObject $json
+    $voltages = @($parsed.d | ForEach-Object { [int]$_ })
+    $balancing = @($parsed.b | ForEach-Object { [int]$_ -ne 0 })
+  } else {
+    $dataItems = Get-JsArrayItems -Html $Html -ArrayName "data"
+    $balancingItems = Get-JsArrayItems -Html $Html -ArrayName "balancing"
+    $voltages = @($dataItems | ForEach-Object { [int]$_ })
+    $balancing = @($balancingItems | ForEach-Object { $_.ToLowerInvariant() -eq "true" })
+  }
+
+  if ($voltages.Count -eq 0) {
+    throw "No cell voltages yet (BMS not sending?)"
+  }
 
   $minMv = ($voltages | Measure-Object -Minimum).Minimum
   $maxMv = ($voltages | Measure-Object -Maximum).Maximum
@@ -599,7 +1440,7 @@ function Get-CellmonitorSample {
   }
 
   return [pscustomobject]@{
-    Timestamp = (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz")
+    Timestamp = Get-TimestampText
     Voltages = $voltages
     CellCount = $voltages.Count
     MinMv = [int]$minMv
@@ -611,19 +1452,42 @@ function Get-CellmonitorSample {
   }
 }
 
+function Get-EmptyCellSample {
+  return [pscustomobject]@{
+    Timestamp = Get-TimestampText
+    Voltages = @()
+    CellCount = 0
+    MinMv = ""
+    MaxMv = ""
+    DeltaMv = ""
+    MinCell = ""
+    MaxCell = ""
+    BalancingCells = ""
+  }
+}
+
 function Write-Sample {
   param(
     [pscustomobject]$CellSample,
     [pscustomobject]$MainSample
   )
 
-  $cellColumns = if ($MaxCells -gt 0) { $MaxCells } else { $CellSample.CellCount }
+  if ($CellSample.CellCount -gt $script:CellColumns) {
+    $script:CellColumns = $CellSample.CellCount
+  }
+  $cellColumns = $script:CellColumns
+  $energy = $script:Energy
 
   $row = [ordered]@{
     timestamp = $CellSample.Timestamp
     current_a = if ($null -ne $MainSample) { $MainSample.CurrentA } else { "" }
     voltage_v = if ($null -ne $MainSample) { $MainSample.VoltageV } else { "" }
     power_w = if ($null -ne $MainSample) { $MainSample.PowerW } else { "" }
+    power_calc_w = Get-SamplePowerW $MainSample
+    energy_discharged_kwh = [Math]::Round($energy.DischargedWh / 1000, 4)
+    energy_charged_kwh = [Math]::Round($energy.ChargedWh / 1000, 4)
+    ah_discharged = [Math]::Round($energy.DischargedAh, 3)
+    ah_charged = [Math]::Round($energy.ChargedAh, 3)
     soc_pct = if ($null -ne $MainSample) { $MainSample.SocPct } else { "" }
     soh_pct = if ($null -ne $MainSample) { $MainSample.SohPct } else { "" }
     remaining_capacity_kwh = if ($null -ne $MainSample) { $MainSample.RemainingCapacityKwh } else { "" }
@@ -655,104 +1519,170 @@ function Write-Sample {
     $row["cell_{0:D3}_mv" -f $cell] = if ($index -lt $CellSample.Voltages.Count) { $CellSample.Voltages[$index] } else { "" }
   }
 
-  [pscustomobject]$row | Export-Csv -Path $CompactCsv -NoTypeInformation -Append -Encoding UTF8
+  Write-CsvRow -BasePath $CompactCsv -Row $row
 }
 
-Write-Host "Logging $Url every $IntervalSeconds seconds"
-Write-Host "Main page: $(Get-MainPageUrl)"
-Write-Host "CSV: $CompactCsv"
-Write-Host "Events CSV: $EventsCsv"
-if ($UseCanLog) {
-  Write-Host "CAN log page: $(Get-CanLogPageUrl)"
-  Write-Host "RJXZS CAN status CSV: $RjxzsCanCsv"
-}
-Write-Host "One row per sample. Press Ctrl+C to stop."
+$script:CellColumns = if ($MaxCells -gt 0) { $MaxCells } else { 0 }
 
-while ($true) {
+function Invoke-Sample {
+  $timestamp = Get-TimestampText
+  $cellSample = $null
+  $mainSample = $null
+
   try {
-    $cellHtml = Get-PageContent -Url $Url -InputFile $InputFile
+    $cellHtml = Get-PageContent -Url $script:CellUrl -InputFile $InputFile
     $cellSample = Get-CellmonitorSample -Html $cellHtml
-
-    $mainSample = $null
-    try {
-      $mainHtml = Get-PageContent -Url (Get-MainPageUrl) -InputFile $MainInputFile
-      $mainSample = Get-MainSample -Html $mainHtml
-    } catch {
-      $line = "{0} MAIN_PAGE_ERROR {1}" -f (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz"), $_.Exception.Message
-      Add-Content -Path $ErrorLog -Value $line -Encoding UTF8
-      Write-Warning $line
-    }
-
-    $rjxzsCanStatus = $null
-    if ($UseCanLog) {
-      try {
-        $canLogHtml = Get-PageContent -Url (Get-CanLogPageUrl) -InputFile $CanLogInputFile
-        $rjxzsCanStatus = Get-RjxzsCanStatusSample -Html $canLogHtml -Timestamp $cellSample.Timestamp
-        Write-RjxzsCanStatus -RjxzsCanStatus $rjxzsCanStatus
-      } catch {
-        $line = "{0} CAN_LOG_ERROR {1}" -f (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz"), $_.Exception.Message
-        Add-Content -Path $ErrorLog -Value $line -Encoding UTF8
-        Write-Warning $line
-      }
-    }
-
-    Write-Sample -CellSample $cellSample -MainSample $mainSample
-    Write-EventIfNeeded -CellSample $cellSample -MainSample $mainSample -RjxzsCanStatus $rjxzsCanStatus
-
-    $socText = if ($null -ne $mainSample -and $null -ne $mainSample.SocPct) {
-      " soc={0}%" -f $mainSample.SocPct
-    } else {
-      " soc=?"
-    }
-
-    $currentText = if ($null -ne $mainSample -and $null -ne $mainSample.CurrentA) {
-      " current={0}A" -f $mainSample.CurrentA
-    } else {
-      " current=?"
-    }
-
-    $consoleChargeMos = if ($null -ne $mainSample) { Get-CleanText $mainSample.RjxzsChargeMos } else { "" }
-    $consoleDischargeMos = if ($null -ne $mainSample) { Get-CleanText $mainSample.RjxzsDischargeMos } else { "" }
-    if ($consoleChargeMos -eq "" -and $null -ne $rjxzsCanStatus) {
-      $consoleChargeMos = Get-CleanText $rjxzsCanStatus.ChargeMos
-    }
-    if ($consoleDischargeMos -eq "" -and $null -ne $rjxzsCanStatus) {
-      $consoleDischargeMos = Get-CleanText $rjxzsCanStatus.DischargeMos
-    }
-
-    $mosText = if ($consoleChargeMos -ne "" -or $consoleDischargeMos -ne "") {
-      " mos=C:{0}/D:{1}" -f $consoleChargeMos, $consoleDischargeMos
-    } else {
-      ""
-    }
-
-    $activeText = if ($null -ne $rjxzsCanStatus) {
-      " active={0}" -f $rjxzsCanStatus.ActiveProtections
-    } else {
-      ""
-    }
-
-    Write-Host ("{0}{1}{2}{3}{4} cells={5} min={6}mV(c{7}) max={8}mV(c{9}) delta={10}mV" -f `
-      $cellSample.Timestamp,
-      $socText,
-      $currentText,
-      $mosText,
-      $activeText,
-      $cellSample.CellCount,
-      $cellSample.MinMv,
-      $cellSample.MinCell,
-      $cellSample.MaxMv,
-      $cellSample.MaxCell,
-      $cellSample.DeltaMv)
+    Clear-ErrorLine "CELL_PAGE_ERROR"
   } catch {
-    $line = "{0} ERROR {1}" -f (Get-Date).ToString("yyyy-MM-ddTHH:mm:sszzz"), $_.Exception.Message
-    Add-Content -Path $ErrorLog -Value $line -Encoding UTF8
-    Write-Warning $line
+    Write-ErrorLine "CELL_PAGE_ERROR" $_.Exception.Message
   }
 
-  if ($Once) {
-    break
+  try {
+    $mainSample = Get-MainSample -Html (Get-MainPageContent)
+    Clear-ErrorLine "MAIN_PAGE_ERROR"
+  } catch {
+    $message = $_.Exception.Message
+    if ((Get-HttpStatusCode $_) -eq 401) {
+      $message = "The board refused the username or password. Close this window and delete $ConfigPath"
+    }
+    Write-ErrorLine "MAIN_PAGE_ERROR" $message
   }
 
-  Start-Sleep -Seconds $IntervalSeconds
+  Update-BoardEvents
+
+  if ($null -eq $cellSample -and $null -eq $mainSample) {
+    $script:Stats.SamplesFailed++
+    return
+  }
+  if ($null -eq $cellSample) {
+    $cellSample = Get-EmptyCellSample
+  }
+  $cellSample.Timestamp = $timestamp
+
+  $rjxzsCanStatus = $null
+  if ($UseCanLog) {
+    try {
+      $canLogHtml = Get-PageContent -Url (Get-CanLogPageUrl) -InputFile $CanLogInputFile
+      $rjxzsCanStatus = Get-RjxzsCanStatusSample -Html $canLogHtml -Timestamp $timestamp
+      Write-RjxzsCanStatus -RjxzsCanStatus $rjxzsCanStatus
+      Clear-ErrorLine "CAN_LOG_ERROR"
+    } catch {
+      Write-ErrorLine "CAN_LOG_ERROR" $_.Exception.Message
+    }
+  }
+
+  Update-Energy -MainSample $mainSample
+  $stats = $script:Stats
+  $stats.SamplesOk++
+  $stats.LastSampleAt = Get-Date
+  if ($null -ne $mainSample) {
+    if ($null -ne $mainSample.RemainingCapacityKwh) {
+      if ($null -eq $stats.FirstRemainingKwh) { $stats.FirstRemainingKwh = $mainSample.RemainingCapacityKwh }
+      $stats.LastRemainingKwh = $mainSample.RemainingCapacityKwh
+    }
+    if ($null -ne $mainSample.SocPct) {
+      if ($null -eq $stats.FirstSocPct) { $stats.FirstSocPct = $mainSample.SocPct }
+      $stats.LastSocPct = $mainSample.SocPct
+    }
+  }
+
+  Write-Sample -CellSample $cellSample -MainSample $mainSample
+  try {
+    Write-EventIfNeeded -CellSample $cellSample -MainSample $mainSample -RjxzsCanStatus $rjxzsCanStatus
+  } catch {
+    Write-ErrorLine "EVENT_ERROR" $_.Exception.Message
+  }
+  Write-Summary
+
+  $powerW = Get-SamplePowerW $mainSample
+  $mainText = if ($null -ne $mainSample) {
+    "{0,7} A {1,8} W  soc {2,5} %" -f $mainSample.CurrentA, $powerW, $mainSample.SocPct
+  } else {
+    "main page unavailable"
+  }
+  $cellText = if ($cellSample.CellCount -gt 0) {
+    "cells {0}: {1}-{2} mV (delta {3})" -f $cellSample.CellCount, $cellSample.MinMv, $cellSample.MaxMv, $cellSample.DeltaMv
+  } else {
+    "cells unavailable"
+  }
+  $mosText = ""
+  if ($null -ne $mainSample -and $mainSample.RjxzsChargeMos -ne "") {
+    $mosText = "  mos C:{0}/D:{1}" -f $mainSample.RjxzsChargeMos, $mainSample.RjxzsDischargeMos
+  }
+  Write-Host ("{0}  {1}  used {2:0.000} kWh  charged {3:0.000} kWh  {4}{5}" -f `
+    (Get-Date).ToString("HH:mm:ss"),
+    $mainText,
+    ($script:Energy.DischargedWh / 1000),
+    ($script:Energy.ChargedWh / 1000),
+    $cellText,
+    $mosText)
+}
+
+try {
+  if ($Offline) {
+    $Url = "http://offline/cellmonitor"
+    $script:CellUrl = $Url
+  } else {
+    Initialize-Connection
+    $script:CellUrl = $Url + "?battery=1&data=1"
+  }
+
+  Set-KeepAwake $true
+  Write-Host ""
+  Write-Host "Logging $($script:CellUrl) every $IntervalSeconds seconds"
+  Write-Host "Folder: $OutDir"
+  Write-Host "Totals are also kept in summary.txt in that folder."
+  if ($script:Upload.Token -ne "") {
+    Write-Host "Upload: every $UploadMinutes minutes to https://github.com/$($script:Upload.Repo)/tree/HEAD/$($script:Upload.RunName)"
+  } else {
+    Write-Host "Upload: off"
+  }
+  Write-Host "Leave this window open. Close it or press Ctrl+C to stop."
+  Write-Host ""
+
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  $tick = 0
+  while ($true) {
+    try {
+      Invoke-Sample
+    } catch {
+      $script:Stats.SamplesFailed++
+      Write-ErrorLine "ERROR" $_.Exception.Message
+    }
+
+    if ($Once) {
+      break
+    }
+
+    if ($script:Upload.Token -ne "" -and $clock.Elapsed.TotalSeconds -ge $script:Upload.NextAt) {
+      $uploaded = Send-LogUploads
+      $delay = if ($uploaded) { $UploadMinutes * 60 } else { [Math]::Min($UploadMinutes * 60, 300) }
+      $script:Upload.NextAt = $clock.Elapsed.TotalSeconds + $delay
+    }
+
+    $tick++
+    $wait = ($tick * $IntervalSeconds) - $clock.Elapsed.TotalSeconds
+    if ($wait -lt 0) {
+      $tick = [int][Math]::Floor($clock.Elapsed.TotalSeconds / $IntervalSeconds) + 1
+      $wait = ($tick * $IntervalSeconds) - $clock.Elapsed.TotalSeconds
+    }
+    if ($wait -gt 0) {
+      Start-Sleep -Milliseconds ([int]($wait * 1000))
+    }
+  }
+} catch {
+  Write-Host ""
+  Write-Host "Stopped by an error: $($_.Exception.Message)" -ForegroundColor Red
+  try {
+    [System.IO.File]::AppendAllText($ErrorLog, ("{0} FATAL {1}`r`n" -f (Get-TimestampText), $_.Exception.Message))
+  } catch {
+  }
+} finally {
+  Set-KeepAwake $false
+  Write-Summary
+  if (-not $Once) {
+    [void](Send-LogUploads)
+  }
+  Write-Host ""
+  Write-Host (Get-SummaryText)
 }
