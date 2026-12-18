@@ -408,13 +408,8 @@ bool RjxzsBms::write_soc(int soc_pct) {
     logging.println("RJXZS Set SOC refused: pack capacity not read yet");
     return false;
   }
-  // Refuse if used/pack capacity do not explain the reported SOC (unknown units)
-  const int expected_pct = 100 - (battery_usage_capacity * 100) / battery_pack_capacity;
-  if (abs(expected_pct - static_cast<int>(battery_capacity_percentage)) > 3) {
-    logging.println("RJXZS Set SOC refused: capacity values inconsistent with SOC");
-    return false;
-  }
-  const uint16_t used_capacity = (battery_pack_capacity * (100 - soc_pct)) / 100;
+  // The BMS reports capacity in 0.1 Ah but takes the written value in whole Ah
+  const uint16_t used_capacity = (battery_pack_capacity * (100 - soc_pct) + 500) / 1000;
   send_rjxzs_command(0x14, used_capacity);
   logging.printf("RJXZS Set SOC %d pct: used capacity %d sent\n", soc_pct, used_capacity);
   return true;
@@ -424,9 +419,9 @@ bool RjxzsBms::rjxzs_set_soc(int soc_pct) {
   return write_soc(soc_pct);
 }
 
-// Writes pack capacity (cmd 0x03) in the units the BMS reports it, ishiev (2026-12-18)
+// Writes pack capacity (cmd 0x03), whole Ah assumed like cmd 0x14, ishiev (2026-12-18)
 bool RjxzsBms::rjxzs_set_capacity(int capacity_raw) {
-  if (capacity_raw < 10 || capacity_raw > 60000) {
+  if (capacity_raw < 1 || capacity_raw > 6000) {
     return false;
   }
   send_rjxzs_command(0x03, capacity_raw);
@@ -478,7 +473,7 @@ String RjxzsHtmlRenderer::get_status_html() {
   content += " | Auto reset: ";
   content += String(batt.rjxzs_auto_reset());
   content += "</h4><h4><button onclick=\"editRjxzs('SOC','New BMS SOC in percent',0,100)\">Set RJXZS SOC</button> ";
-  content += "<button onclick=\"editRjxzs('Capacity','New BMS pack capacity in 0.1 Ah',10,60000)\">Set RJXZS "
+  content += "<button onclick=\"editRjxzs('Capacity','New BMS pack capacity in Ah',1,6000)\">Set RJXZS "
              "capacity</button> <button onclick=\"editRjxzs('AutoReset','BMS auto reset of used capacity: 1 = on, 2 = "
              "off',1,2)\">Set RJXZS auto reset</button></h4>";
   content += rjxzs_edit_script;
